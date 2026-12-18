@@ -590,13 +590,13 @@ def _write_one(
     labels = _check_and_stamp(writer, volume, options)
 
     # 3. Outline: volume root, one child per message, grandchildren per attachment.
-    root = writer.add_outline_item(f"Volume {nn}", 0)
+    root = writer.add_outline_item(title=f"Volume {nn}", page_number=0)
     if front_matter_page is not None:
-        writer.add_outline_item("Index", front_matter_page, parent=root)
+        writer.add_outline_item(title="Index", page_number=front_matter_page, parent=root)
     for bundle, message_page, entries in outline_pages:
-        item = writer.add_outline_item(outline_title(bundle), message_page, parent=root)
+        item = writer.add_outline_item(title=outline_title(bundle), page_number=message_page, parent=root)
         for entry, page_index in entries:
-            writer.add_outline_item(f"Attachment {entry.index}", page_index, parent=item)
+            writer.add_outline_item(title=f"Attachment {entry.index}", page_number=page_index, parent=item)
 
     name = f"Triage copy - Volume {nn}" if options.triage else f"Volume {nn}"
     return _save(writer, volume, options, output_dir / Path(volume.path).name, name, labels)
@@ -700,9 +700,11 @@ def _write_appendix_one(
 
     labels = _check_and_stamp(writer, volume, options)
 
-    root = writer.add_outline_item(name, 0)
+    root = writer.add_outline_item(title=name, page_number=0)
     for item, page_index in starts:
-        writer.add_outline_item(appendix_outline_title(item, bundles_by_seq), page_index, parent=root)
+        writer.add_outline_item(
+            title=appendix_outline_title(item, bundles_by_seq), page_number=page_index, parent=root
+        )
 
     return _save(writer, volume, options, output_dir / appendix_filename(volume.number, volume.total), name, labels)
 

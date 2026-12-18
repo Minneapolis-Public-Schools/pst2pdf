@@ -25,7 +25,7 @@ from pathlib import Path
 import pytest
 from PIL import Image
 from pypdf import PdfReader, PdfWriter
-from pypdf.generic import DictionaryObject, NameObject, TextStringObject
+from pypdf.generic import ArrayObject, DictionaryObject, NameObject, TextStringObject
 from reportlab.lib.pagesizes import letter
 from reportlab.pdfgen import canvas
 
@@ -72,10 +72,16 @@ def _nasty_pdf_bytes() -> bytes:
     c.showPage()
     c.save()
     writer = PdfWriter(clone_from=PdfReader(io.BytesIO(buf.getvalue())))
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", DeprecationWarning)
-        writer.add_js("app.alert('doc');")
     writer.add_attachment("secret.txt", b"embedded secret payload")
+    # Document JavaScript, written into the /Names tree by hand: pypdf 7
+    # removed ``add_js``, and this works on pypdf 6 and 7 alike.
+    doc_js = DictionaryObject(
+        {NameObject("/S"): NameObject("/JavaScript"), NameObject("/JS"): TextStringObject("app.alert('doc');")}
+    )
+    names = writer.root_object[NameObject("/Names")].get_object()
+    names[NameObject("/JavaScript")] = DictionaryObject(
+        {NameObject("/Names"): ArrayObject([TextStringObject("doc"), doc_js])}
+    )
     js = DictionaryObject(
         {NameObject("/S"): NameObject("/JavaScript"), NameObject("/JS"): TextStringObject("app.alert('page')")}
     )
