@@ -32,7 +32,7 @@ class Attachment:
 
 @dataclass
 class Participant:
-    """One parsed address from From/To/Cc, for the redaction word list."""
+    """One parsed address from From/To/Cc/Bcc, for the redaction word list."""
 
     name: str  # display name, may be empty
     address: str  # lowercase email address, may be empty for name-only entries
@@ -60,6 +60,11 @@ class MessageModel:
     has_images: bool = False  # inline images present in body_html
     had_rtf_body: bool = False
     content_hash: str = ""  # sha256 over normalized headers+body, dedup fallback when message_id is None
+    # Comma-separated like to_addrs. Usually display names only: readpst gives
+    # the sender's copy PR_DISPLAY_BCC, never addresses (parse._bcc). Not part
+    # of content_hash, so a sender's copy and a recipient's copy still dedup,
+    # and organize.deduplicate carries it onto whichever copy is kept.
+    bcc_addrs: str = ""
 
 
 @dataclass

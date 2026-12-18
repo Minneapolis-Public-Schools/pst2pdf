@@ -404,7 +404,7 @@ def _message_id_list(value: str | None) -> list[str]:
 
 
 def _participants(*header_values: str) -> list[Participant]:
-    """Parse From/To/Cc into Participants: names unquoted, addresses lowercased."""
+    """Parse From/To/Cc (or a Bcc header) into Participants: names unquoted, addresses lowercased."""
     out: list[Participant] = []
     seen: set[tuple[str, str]] = set()
     for name, addr in getaddresses([v for v in header_values if v]):
@@ -489,6 +489,67 @@ def _header(msg: EmailMessage, name: str) -> str:
     return str(value) if value else ""
 
 
+# readpst never writes a Bcc: header. It writes the message's PR_DISPLAY_BCC
+# under this name, on every message that has one: the display names Outlook
+# shows, separated by semicolons, with no addresses ("Doe, Jane; Bob Smith").
+# Only the sender's own copy (Sent Items, usually) has it.
+READPST_BCC_HEADER = "X-libpst-forensic-bcc"
+
+
+def _display_names(value: str) -> list[str]:
+    """Split a semicolon-separated MAPI display list into one name per entry."""
+    return [" ".join(p.split()) for p in (value or "").split(";") if p.strip()]
+
+
+def _mailbox(name: str) -> str:
+    """A display name as one comma-separated header entry: quoted when it
+    holds a comma ("Doe, Jane"), so it is never split into two people."""
+    if "," in name and "<" not in name:
+        return '"' + name.replace('"', "") + '"'
+    return name
+
+
+def _bcc(msg: EmailMessage) -> tuple[str, list[Participant]]:
+    """The Bcc recipients as a To-style header value, and as Participants.
+
+    A real ``Bcc:`` header (a draft, or a message saved by another client)
+    comes first, as written. readpst's PR_DISPLAY_BCC names follow, each one
+    the Bcc header does not already name.
+    """
+    header = " ".join(_header(msg, "Bcc").split())
+    entries = [header] if header else []
+    people = _participants(header) if header else []
+    seen = header.casefold()
+    for name in _display_names(_header(msg, READPST_BCC_HEADER)):
+        if name.casefold() in seen:
+            continue
+        entries.append(_mailbox(name))
+        is_address = "@" in name and " " not in name
+        people.append(
+            Participant(name="" if is_address else name.strip('"'), address=name.lower() if is_address else "")
+        )
+    return ", ".join(entries), people
+
+
+def merge_bcc(kept: MessageModel, other: MessageModel) -> None:
+    """Give *kept* the Bcc recipients of *other*, a duplicate of it.
+
+    Dedup keeps the first copy in source order, which is often a recipient's,
+    and only the sender's copy knows who was Bcc'd.
+    """
+    if not other.bcc_addrs or other.bcc_addrs.casefold() in kept.bcc_addrs.casefold():
+        return
+    kept.bcc_addrs = f"{kept.bcc_addrs}, {other.bcc_addrs}" if kept.bcc_addrs else other.bcc_addrs
+    bcc = other.bcc_addrs.casefold()
+    have = {(p.name, p.address) for p in kept.participants}
+    for p in other.participants:
+        if (p.name or p.address).casefold() not in bcc:
+            continue  # From/To/Cc, which the kept copy already has
+        if (p.name, p.address) not in have:
+            have.add((p.name, p.address))
+            kept.participants.append(p)
+
+
 def parse_eml(path: Path, folder: str = "") -> MessageModel:
     with path.open("rb") as fh:
         msg: EmailMessage = BytesParser(policy=policy.default).parse(fh)
@@ -556,6 +617,10 @@ def parse_eml(path: Path, folder: str = "") -> MessageModel:
     from_addr = _header(msg, "From")
     to_addrs = _header(msg, "To")
     cc_addrs = _header(msg, "Cc")
+    bcc_addrs, bcc_people = _bcc(msg)
+    participants = _participants(from_addr, to_addrs, cc_addrs)
+    have = {(p.name, p.address) for p in participants}
+    participants += [p for p in bcc_people if (p.name, p.address) not in have]
 
     return MessageModel(
         source=path,
@@ -572,8 +637,9 @@ def parse_eml(path: Path, folder: str = "") -> MessageModel:
         in_reply_to=next(iter(_message_id_list(_header(msg, "In-Reply-To"))), None),
         references=_message_id_list(_header(msg, "References")),
         thread_index=_header(msg, "Thread-Index").strip() or None,
-        participants=_participants(from_addr, to_addrs, cc_addrs),
+        participants=participants,
         has_images=has_images,
         had_rtf_body=had_rtf_body,
         content_hash=content_hash(date, from_addr, to_addrs, subject, body_html),
+        bcc_addrs=bcc_addrs,
     )

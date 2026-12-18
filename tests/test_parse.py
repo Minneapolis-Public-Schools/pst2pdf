@@ -589,3 +589,52 @@ def test_sender_ics_left_untouched(tmp_path, filename, content):
     att = _meeting_eml(tmp_path, "1.eml", filename, content)
     assert att.filename == filename
     assert att.content == content
+
+
+# ---------------------------------------------------------------------------
+# Bcc
+# ---------------------------------------------------------------------------
+
+
+def test_readpst_bcc_names_become_bcc_and_participants(tmp_path):
+    # readpst writes PR_DISPLAY_BCC as X-libpst-forensic-bcc: display names,
+    # semicolon-separated, no addresses. A name with a comma stays one person.
+    path = tmp_path / "1.eml"
+    msg = make_message()
+    add_headers(msg, X_libpst_forensic_bcc="Doe, Jane; Björn Smith ; carol@example.com;")
+    write_eml(msg, path)
+    model = parse_eml(path)
+
+    assert model.bcc_addrs == '"Doe, Jane", Björn Smith, carol@example.com'
+    assert model.participants[-3:] == [
+        Participant(name="Doe, Jane", address=""),
+        Participant(name="Björn Smith", address=""),
+        Participant(name="", address="carol@example.com"),
+    ]
+
+
+def test_real_bcc_header_is_kept_and_readpst_names_not_repeated(tmp_path):
+    path = tmp_path / "1.eml"
+    msg = make_message()
+    add_headers(
+        msg,
+        Bcc='"Doe, Jane" <jane@example.com>',
+        X_libpst_forensic_bcc="Doe, Jane; Dave Roe",
+    )
+    write_eml(msg, path)
+    model = parse_eml(path)
+
+    assert model.bcc_addrs == '"Doe, Jane" <jane@example.com>, Dave Roe'
+    assert Participant(name="Doe, Jane", address="jane@example.com") in model.participants
+    assert Participant(name="Dave Roe", address="") in model.participants
+
+
+def test_no_bcc_and_content_hash_ignores_bcc(tmp_path):
+    plain, with_bcc = tmp_path / "1.eml", tmp_path / "2.eml"
+    write_eml(make_message(), plain)
+    write_eml(add_headers(make_message(), X_libpst_forensic_bcc="Dave Roe"), with_bcc)
+    a, b = parse_eml(plain), parse_eml(with_bcc)
+
+    assert a.bcc_addrs == ""
+    # The sender's copy and a recipient's copy must still dedup by content hash.
+    assert a.content_hash == b.content_hash

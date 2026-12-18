@@ -333,8 +333,13 @@ output/
   container’s local zone with its name, such as `Tue, 16 Sep 2025 10:17 CDT`.
 * **Each message** is its header block, then the body, then the pages of each
   attachment, with no cover sheet in between. The message header lists the
-  attachments by name. It gives no message number, folder, or count of
-  copies, since those would tell a requester how much was collected, and
+  attachments by name, and has a Bcc line whenever the archive recorded Bcc
+  recipients for the message. That is usually only the sender’s copy, in Sent
+  Items, and the names are display names without addresses, since that is
+  all Outlook keeps there. When the sender’s copy and a recipient’s copy are
+  deduplicated, the kept copy still shows the Bcc line. It gives no message
+  number, folder, or count of copies, since those would tell a requester how
+  much was collected, and
   the notes that stand in for attachments name a message by its date and
   subject instead. The index, the exceptions table, and Acrobat’s bookmarks
   carry the message numbers, and a triage copy, which is never released,

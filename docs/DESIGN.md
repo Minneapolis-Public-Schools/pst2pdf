@@ -108,7 +108,13 @@ With `--survey`:
 * `parse_eml(path, folder="") -> MessageModel`. Fills every field of
   `MessageModel`: `message_id`, `in_reply_to`, `references`, `thread_index`,
   `participants` (via `email.utils.getaddresses` over From/To/Cc, names
-  stripped of quotes, addresses lowercased), `has_images`, `content_hash`.
+  stripped of quotes, addresses lowercased), `has_images`, `content_hash`,
+  `bcc_addrs`. readpst never writes a `Bcc:` header: it writes the
+  message’s PR_DISPLAY_BCC (display names, `;`-separated, no addresses) as
+  `X-libpst-forensic-bcc`. `bcc_addrs` is a real `Bcc:` header if there is
+  one, then each of those names, quoted when it holds a comma, comma-joined
+  like `to_addrs`. Bcc recipients join `participants` (so the word list), but
+  not `content_hash`.
 * Body hygiene, applied to `body_html` before it leaves parse:
   * `<a href="X">text</a>` becomes `text` when X is a `mailto:` or the visible
     text already equals X. Otherwise `text [X]`. No `href` survives, so
@@ -146,7 +152,9 @@ With `--survey`:
   organize.py.
 * Message dedup (when `options.dedup_messages`): key is `message_id`, falling
   back to `content_hash`. Keep the first in sorted-source order. Collect every
-  folder in `folders`.
+  folder in `folders`. Carry `bcc_addrs` from any duplicate onto the kept copy
+  (`parse.merge_bcc`): only the sender’s copy records them, and an Inbox copy
+  sorts before Sent Items.
 * Threading: union-find over `message_id`, `in_reply_to`, `references`. Then
   merge groups whose Outlook `Thread-Index` shares the first 22 base64
   characters. Then merge groups whose normalized subject (strip `re:`, `fw:`,

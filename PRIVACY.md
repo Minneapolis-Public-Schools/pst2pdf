@@ -46,7 +46,7 @@ care:
 * **The volumes** (`Volume 01 of 04.pdf` and the rest) contain every message
   and attachment, unredacted until your reviewers redact them.
 * **`Redaction word list.txt`** lists every sender and recipient name and
-  address.
+  address, Bcc recipients included.
 * **`Pre-marked terms - DO NOT RELEASE.txt`** (with `--terms` or
   `--patterns`) lists the names and terms you asked to have marked, with
   counts.

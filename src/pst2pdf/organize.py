@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
 from .model import MessageModel, Options
+from .parse import merge_bcc
 
 log = logging.getLogger(__name__)
 
@@ -134,8 +135,10 @@ def deduplicate(models: list[MessageModel], enabled: bool = True) -> list[Organi
     fallback when there is no ID).
 
     Keeps the first copy in sorted-source order and records every folder the
-    message was found in. Two messages that share a Message-ID but carry
-    different bodies are both kept, with a warning naming them.
+    message was found in. Bcc recipients, which only the sender's copy
+    knows, are carried onto the kept copy. Two messages that share a
+    Message-ID but carry different bodies are both kept, with a warning
+    naming them.
     """
     ordered = sorted(models, key=_source_key)
     if not enabled:
@@ -160,6 +163,7 @@ def deduplicate(models: list[MessageModel], enabled: bool = True) -> list[Organi
                     )
         else:
             entry.copies += 1
+            merge_bcc(entry.model, model)
             if model.folder not in entry.folders:
                 entry.folders.append(model.folder)
     return out

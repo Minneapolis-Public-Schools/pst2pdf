@@ -2,7 +2,7 @@ import hashlib
 
 import pytest
 
-from pst2pdf.model import Options
+from pst2pdf.model import Options, Participant
 from pst2pdf.organize import (
     Organized,
     deduplicate,
@@ -398,3 +398,32 @@ def test_organize_is_deterministic_regardless_of_input_order():
     backward = organize(list(reversed(models)), opts())
     assert sources(forward) == sources(backward)
     assert thread_ids(forward) == thread_ids(backward)
+
+
+def test_dedup_carries_bcc_from_the_senders_copy():
+    # Inbox sorts first, but only the Sent Items copy knows who was Bcc'd.
+    models = [
+        make_model(
+            "Sent Items/1.eml",
+            message_id="m1@x",
+            bcc_addrs="Dave Roe",
+            participants=["alice@example.com", "bob@example.com", Participant(name="Dave Roe", address="")],
+        ),
+        make_model("Inbox/1.eml", message_id="m1@x"),
+    ]
+    [kept] = organize(models, opts())
+
+    assert str(kept.model.source) == "Inbox/1.eml"
+    assert kept.model.bcc_addrs == "Dave Roe"
+    assert Participant(name="Dave Roe", address="") in kept.model.participants
+    assert len(kept.model.participants) == 3
+
+
+def test_dedup_merges_different_bcc_lists_once():
+    models = [
+        make_model("Inbox/1.eml", message_id="m1@x", bcc_addrs="Dave Roe"),
+        make_model("Sent Items/1.eml", message_id="m1@x", bcc_addrs='"Doe, Jane"'),
+        make_model("Sent Items/2.eml", message_id="m1@x", bcc_addrs="Dave Roe"),
+    ]
+    [kept] = organize(models, opts())
+    assert kept.model.bcc_addrs == 'Dave Roe, "Doe, Jane"'

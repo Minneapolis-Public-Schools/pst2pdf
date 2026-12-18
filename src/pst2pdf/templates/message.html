@@ -61,6 +61,11 @@
         {%- for a in msg.cc_addrs | addresses %}<span class="addr">{{ a }}</span>{% if not loop.last %}, {% endif %}{% endfor -%}
       </td></tr>
       {%- endif %}
+      {%- if msg.bcc_addrs and not is_cal %}
+      <tr><th>Bcc</th><td>
+        {%- for a in msg.bcc_addrs | addresses %}<span class="addr">{{ a }}</span>{% if not loop.last %}, {% endif %}{% endfor -%}
+      </td></tr>
+      {%- endif %}
       <tr><th>{{ "When" if is_cal else "Date" }}</th><td class="single">{% if msg.date %}{{ msg.date.strftime("%a, %d %b %Y %H:%M %Z").strip() }}{% else %}(unknown){% endif %}</td></tr>
     </table>
     {%- if msg.attachments %}

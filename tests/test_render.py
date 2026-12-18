@@ -80,6 +80,24 @@ def test_build_html_addresses_do_not_wrap_inside_a_name():
     assert ".addr { white-space: nowrap; overflow-wrap: normal; }" in html
 
 
+def test_build_html_bcc_row_only_when_there_is_a_bcc():
+    html = render.build_html(build_model(bcc_addrs='"Doe, Jane", Dave Roe'))
+    assert "<th>Bcc</th>" in html
+    assert '<span class="addr">Doe, Jane</span>, <span class="addr">Dave Roe</span>' in html
+    assert "<th>Bcc</th>" not in render.build_html(build_model())
+    # A calendar item has no Bcc row, even if a model carried one.
+    assert "<th>Bcc</th>" not in render.build_html(build_model(kind="calendar", bcc_addrs="Dave Roe"))
+
+
+def test_build_html_bcc_from_a_readpst_message(tmp_path):
+    from conftest import add_headers
+
+    path = tmp_path / "1.eml"
+    write_eml(add_headers(make_message(), X_libpst_forensic_bcc="Doe, Jane; Dave Roe"), path)
+    text = _text(render.build_html(parse_eml(path)))
+    assert "Bcc Doe, Jane , Dave Roe" in text
+
+
 def test_split_addresses():
     assert render.split_addresses("") == []
     assert render.split_addresses("alice@example.com") == ["alice@example.com"]

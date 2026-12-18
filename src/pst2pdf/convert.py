@@ -1185,6 +1185,7 @@ def _msg_to_model(path: Path, filename: str) -> MessageModel:
             from_addr=_s(getattr(msg, "sender", "")),
             to_addrs=_s(getattr(msg, "to", "")),
             cc_addrs=_s(getattr(msg, "cc", "")),
+            bcc_addrs=_s(getattr(msg, "bcc", "")),
             date=date,
             body_html=body_html,
             attachments=attachments,

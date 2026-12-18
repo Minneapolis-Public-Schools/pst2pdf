@@ -96,7 +96,11 @@ communicating only through the dataclasses in `model.py`:
 2. **parse.py / calendar.py** — `.eml` and `.ics` into `MessageModel`. Parse
    also applies the body hygiene: hrefs become visible text, alt/title
    attributes and script/style/iframe/form elements are removed, so nothing
-   can reach the PDF outside page content. It also makes everything wrap to
+   can reach the PDF outside page content. readpst writes no `Bcc:` header;
+   the message’s PR_DISPLAY_BCC (display names only) arrives as
+   `X-libpst-forensic-bcc`, which parse reads into `bcc_addrs` for the
+   header’s Bcc line, and dedup carries it onto the kept copy. It also
+   makes everything wrap to
    the page (nowrap, fixed and cell widths, negative margins and overflow
    go; runs of 30+ characters without a space get a span that may break
    anywhere), since text past the margin is clipped from view but stays in
