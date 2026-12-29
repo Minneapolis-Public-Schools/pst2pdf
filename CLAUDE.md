@@ -111,7 +111,14 @@ communicating only through the dataclasses in `model.py`:
    can reach the PDF outside page content. readpst writes no `Bcc:` header;
    the message’s PR_DISPLAY_BCC (display names only) arrives as
    `X-libpst-forensic-bcc`, which parse reads into `bcc_addrs` for the
-   header’s Bcc line, and dedup carries it onto the kept copy. It also
+   header’s Bcc line, and dedup carries it onto the kept copy. An email
+   attached to an email arrives as an unnamed `message/rfc822` part, which
+   `walk()` descends into: the inner email used to vanish and its files were
+   listed as the outer message’s. `_own_parts` stops there, and
+   `_embedded_attachments` gives it as `<subject>.eml` followed by its files
+   as `<subject>.eml/<file>`. `_embedded_bytes` drops readpst’s `>From ` line,
+   which hides the headers, and numbers its random part boundaries, so the
+   sha256 is the same on every extraction. It also
    makes everything wrap to
    the page (nowrap, fixed and cell widths, negative margins and overflow
    go; runs of 30+ characters without a space get a span that may break
@@ -401,8 +408,9 @@ the container runs with `--network none`.
 * **Contacts** (`.vcf`) are still skipped and counted.
 * **RTF-bodied messages** that readpst cannot convert fall back to the plain
   text body. A proper RTF pass is a future enhancement.
-* **Nested attachments**: attachments of a forwarded message are listed on
-  its header but not converted (one level only).
+* **Nested attachments**: attachments of a message attached as a file (a
+  saved `.eml` or `.msg`) are listed on its header but not converted. Those of
+  an email embedded in another are.
 * **Memory**: every parsed message, attachment bytes included, is held in
   memory between parse and convert. Fine for archives of a few thousand
   messages. Streaming would be needed for very large exports.

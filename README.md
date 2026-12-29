@@ -348,7 +348,9 @@ output/
   same renderer as messages. Tab- and comma-separated exports are laid out as
   tables. PDFs are re-saved with scripts, form fields, annotations, and
   embedded files removed. Forwarded messages and calendar items are rendered
-  like messages. A calendar item shows its organizer and attendees, on its
+  like messages. An email attached to an email follows it as an attachment
+  named after its subject, and the files attached to that inner email follow
+  in turn. A calendar item shows its organizer and attendees, on its
   page and in the index, where a personal appointment has only an organizer.
   Copies of a calendar item from several mailboxes are shown once when
   everything on the page is the same. If anything differs, such as the

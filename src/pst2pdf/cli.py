@@ -322,7 +322,9 @@ def _expand_zips(entries, options: Options) -> dict[int, dict[str, str]]:
     for seq, entry in enumerate(entries, start=1):
         if not any(archives.looks_like_zip(a) for a in entry.model.attachments):
             continue
-        before = [a.filename for a in entry.model.attachments]
+        # Zips only: an attached email's files are named "<email>.eml/<file>"
+        # too, and the email is a page of its own, not a container.
+        before = [a.filename for a in entry.model.attachments if archives.looks_like_zip(a)]
         entry.model.attachments, notes = archives.expand_all(entry.model.attachments, options.attachment_max_bytes)
         for zip_name, skipped in notes.items():
             log.warning("%s: %s", zip_name, "; ".join(skipped))

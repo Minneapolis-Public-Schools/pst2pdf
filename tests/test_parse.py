@@ -638,3 +638,146 @@ def test_no_bcc_and_content_hash_ignores_bcc(tmp_path):
     assert a.bcc_addrs == ""
     # The sender's copy and a recipient's copy must still dedup by content hash.
     assert a.content_hash == b.content_hash
+
+
+# ---------------------------------------------------------------------------
+# Emails attached to emails
+# ---------------------------------------------------------------------------
+
+
+def _readpst_embedded(boundary: int, inner_boundary: int, ics: int = 0, stamp: str = "") -> bytes:
+    """An email attached to an email exactly as readpst 0.6.76 writes it: an
+    unnamed message/rfc822 part, opened by an mbox line, random boundaries."""
+    b = f"--boundary-LibPST-iamunique-{boundary}_-_-"
+    i = f"--boundary-LibPST-iamunique-{inner_boundary}_-_-"
+    calendar = f"""
+--{i}
+Content-Type: text/calendar; charset="utf-8"; name="i{ics}.ics"
+Content-Disposition: attachment; filename="i{ics}.ics"
+
+BEGIN:VCALENDAR
+PRODID:LibPST v0.6.76
+METHOD:REQUEST
+BEGIN:VEVENT
+DTSTAMP:{stamp}
+SUMMARY:Hearing
+END:VEVENT
+END:VCALENDAR
+""" if ics else ""
+    return f"""Status: RO
+From: "Pat Doe" <pat@example.com>
+Subject: Outer
+To: sam@example.com
+Date: Mon, 02 Mar 2026 15:00:00 +0000
+MIME-Version: 1.0
+Content-Type: multipart/mixed;
+	boundary="{b}"
+
+
+--{b}
+Content-Type: text/plain; charset="utf-8"
+
+Outer body
+--{b}
+Content-Type: message/rfc822
+
+>From "MAILER-DAEMON" Mon Mar  2 15:00:00 2026
+Status: RO
+From: "Ann Lee" <ann@example.com>
+Subject: Budget 3/4: final
+To: Bob Ray
+Date: Sun, 01 Mar 2026 15:00:00 +0000
+MIME-Version: 1.0
+Content-Type: multipart/mixed;
+	boundary="{i}"
+
+
+--{i}
+Content-Type: text/plain; charset="utf-8"
+
+Inner body
+--{i}
+Content-Type: text/plain
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename="inner.txt"
+
+aW5uZXIgZmlsZQ==
+{calendar}
+--{i}--
+
+
+--{b}--
+""".encode()
+
+
+def _parse_bytes(tmp_path, raw: bytes, name="1.eml"):
+    path = tmp_path / name
+    path.write_bytes(raw)
+    return parse_eml(path)
+
+
+def test_attached_email_is_an_attachment_followed_by_its_own_files(tmp_path):
+    model = _parse_bytes(tmp_path, _readpst_embedded(11, 22))
+    assert "Outer body" in model.body_html and "Inner body" not in model.body_html
+    email, inner_file = model.attachments
+    # A "/" in the subject would read as a file that came out of another.
+    assert email.filename == "Budget 3 4: final.eml" and email.content_type == "message/rfc822"
+    assert inner_file.filename == "Budget 3 4: final.eml/inner.txt" and inner_file.content == b"inner file"
+    # Converting the .eml has to find the headers behind readpst's mbox line.
+    inner = _parse_bytes(tmp_path, email.content, "inner.eml")
+    assert inner.subject == "Budget 3/4: final" and "ann@example.com" in inner.from_addr
+    assert "Inner body" in inner.body_html
+    assert [a.filename for a in inner.attachments] == ["inner.txt"]
+
+
+def test_attached_email_is_the_same_on_every_extraction(tmp_path):
+    # Random boundaries, .ics names and DTSTAMPs would break dedup, and the
+    # sha256 a triage decision was made on.
+    one = _parse_bytes(tmp_path, _readpst_embedded(11, 22, ics=5, stamp="20260601T000000Z"))
+    two = _parse_bytes(tmp_path, _readpst_embedded(987, 6543, ics=77, stamp="20261229T101112Z"))
+    assert [(a.filename, a.sha256) for a in one.attachments] == [(a.filename, a.sha256) for a in two.attachments]
+    assert [a.filename.rsplit("/", 1)[-1] for a in one.attachments] == [
+        "Budget 3 4: final.eml", "inner.txt", "Calendar item.ics"
+    ]
+
+
+def test_attached_email_keeps_its_bytes(tmp_path):
+    inner = make_message(subject="S" * 200, plain="Caf\u00e9", html=None)
+    outer = make_message(subject="Outer")
+    outer.add_attachment(inner)
+    (att,) = _parse_bytes(tmp_path, outer.as_bytes()).attachments
+    assert att.content.rstrip() == inner.as_bytes().rstrip()
+    assert len(att.filename) <= 104  # the subject, cut to a sane file name
+
+
+def test_named_and_nested_attached_emails(tmp_path):
+    deepest = make_message(subject="Deepest", attachments=[("d.txt", b"d")])
+    middle = make_message(subject="Middle")
+    middle.add_attachment(deepest)
+    outer = make_message(subject="Outer")
+    outer.add_attachment(middle, filename="saved.eml")
+    model = _parse_bytes(tmp_path, outer.as_bytes())
+    assert [a.filename for a in model.attachments] == [
+        "saved.eml", "saved.eml/Deepest.eml", "saved.eml/Deepest.eml/d.txt"
+    ]
+
+
+def test_deeply_nested_emails_stop_with_the_last_one_kept(tmp_path, caplog):
+    msg = make_message(subject="Bottom", attachments=[("b.txt", b"b")])
+    for n in range(9):
+        outer = make_message(subject=f"Level {n}")
+        outer.add_attachment(msg)
+        msg = outer
+    with caplog.at_level("WARNING", logger="pst2pdf.parse"):
+        model = _parse_bytes(tmp_path, msg.as_bytes())
+    assert len(model.attachments) == parse.MAX_EMBEDDED_DEPTH + 1
+    assert "nest too deep" in caplog.text
+
+
+def test_unreadable_attached_email_does_not_lose_the_outer_message(tmp_path, caplog):
+    raw = _readpst_embedded(11, 22).replace(
+        b'Content-Type: text/plain; charset="utf-8"\n\nInner body', b"Content-Type: text/plain; charset=idna\n\n\xff\xfe..Inner"
+    )
+    model = _parse_bytes(tmp_path, raw)
+    assert "Outer body" in model.body_html
+    assert model.attachments[0].content_type == "message/rfc822" and b"Inner" in model.attachments[0].content

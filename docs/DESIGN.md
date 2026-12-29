@@ -188,8 +188,11 @@ With `--survey`:
     bytes are converted once per run.
   * `render_message: Callable[[MessageModel], Path]` is supplied by cli.py so
     nested `.eml`/`.msg` attachments are rendered by the same template
-    (attachments *of* nested messages are listed on that message’s header but
-    not converted, one level only).
+    (attachments *of* an attached `.eml`/`.msg` file are listed on that
+    message’s header but not converted. An email the archive holds inside
+    another, a `message/rfc822` part, is different: parse.py turns it into a
+    `<subject>.eml` attachment followed by its files as
+    `<subject>.eml/<file>`, up to five levels deep).
   * Dispatch by extension first, then by content type, then by magic bytes.
     An Office name (from either) is checked against the bytes before it is
     trusted: a legacy name (doc dot xls xlt ppt pps) needs the OLE2

@@ -330,6 +330,30 @@ def test_expanded_zip_is_a_container_not_an_exception(tmp_path, recorded_render)
     assert manifest["exceptions"] == []
 
 
+def test_attached_email_gets_its_own_pages_beside_an_expanded_zip(tmp_path, recorded_render):
+    # Its files are named "<email>.eml/<file>" like a zip's, and it must not
+    # be taken for a container, which has no pages of its own.
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("a.txt", "alpha")
+    inner = make_message(subject="Forwarded", html="<p>INNERBODY</p>", attachments=[("inner.txt", b"innerfile")])
+    outer = make_message(subject="Outer", attachments=[("records.zip", buf.getvalue())])
+    outer.add_attachment(inner)
+    inbox = tmp_path / "extract" / "Inbox"
+    inbox.mkdir(parents=True)
+    write_eml(outer, inbox / "1.eml")
+    out = tmp_path / "out"
+    stats = cli.build_volumes(tmp_path / "extract", out, _options(convert_attachments=True), tmp_path / "work")
+
+    assert stats["errors"] == 0
+    assert stats["attachments"] == 4  # the zip, a.txt, the email, inner.txt
+    assert stats["attachments_containers"] == 1
+    assert stats["attachments_exceptions"] == 0
+    assert any("INNERBODY" in h for h in recorded_render)
+    header = next(h for h in recorded_render if 'class="body"' in h and "Outer" in h)
+    assert "Forwarded.eml" in header and "Forwarded.eml/inner.txt" in header
+
+
 def test_expand_zips_off_leaves_zip_as_placeholder(tmp_path, fake_render):
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as zf:

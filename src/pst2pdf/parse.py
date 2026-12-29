@@ -13,6 +13,7 @@ import base64
 import hashlib
 import logging
 import re
+from collections.abc import Iterator
 from datetime import datetime, timezone
 from email import policy
 from email.message import EmailMessage
@@ -50,6 +51,21 @@ _READPST_ICS_NAME_RE = re.compile(r"i\d+\.ics")
 _READPST_ICS_PRODID_RE = re.compile(rb"^PRODID:LibPST v", re.MULTILINE)
 _DTSTAMP_RE = re.compile(rb"^DTSTAMP:[^\r\n]*(\r?\n)", re.MULTILINE)
 _CREATED_RE = re.compile(rb"^CREATED:(\d{8}T\d{6}Z)\r?$", re.MULTILINE)
+
+# An email attached to an email arrives as an unnamed message/rfc822 part.
+# readpst opens it with an mbox-style line that is not a header (and would end
+# the header block before it began), and separates its parts with a random
+# boundary, so its bytes change on every extraction like the .ics above.
+_MBOX_LINE_RE = re.compile(rb"\A\s*>?From [^\r\n]*\r?\n")
+_READPST_BOUNDARY_RE = re.compile(rb"(boundary-LibPST-iamunique-)(\d+)(_-_-)")
+_READPST_ICS_FILENAME_RE = re.compile(rb"(\b(?:file)?name=\"?)i\d+\.ics\b")
+# readpst's own calendar block, from its PRODID to the DTSTAMP a few lines on.
+_READPST_DTSTAMP_RE = re.compile(
+    rb"^PRODID:LibPST v[^\n]*\n(?:[^\n]*\n){0,30}?DTSTAMP:[^\r\n]*\r?\n", re.MULTILINE
+)
+#: Emails attached to emails attached to emails are followed this deep.
+MAX_EMBEDDED_DEPTH = 5
+_EMBEDDED_NAME_MAX = 100
 
 
 # ---------------------------------------------------------------------------
@@ -469,16 +485,89 @@ def stable_readpst_ics(
         content
     ):
         return filename, content
+    return READPST_ICS_NAME, _stable_dtstamp(content, date)
+
+
+def _stable_dtstamp(content: bytes, date: datetime | None) -> bytes:
     stamp: bytes | None = None
     if date is not None:
         utc = date.astimezone(timezone.utc) if date.tzinfo else date
         stamp = utc.strftime("%Y%m%dT%H%M%SZ").encode("ascii")
     elif created := _CREATED_RE.search(content):
         stamp = created.group(1)
-    content = _DTSTAMP_RE.sub(
+    return _DTSTAMP_RE.sub(
         lambda m: b"DTSTAMP:" + stamp + m.group(1) if stamp else b"", content, count=1
     )
-    return READPST_ICS_NAME, content
+
+
+def _own_parts(msg: EmailMessage) -> Iterator[EmailMessage]:
+    """The leaf parts of *msg* itself. An email attached to it is one part,
+    not descended into: ``walk()`` would hand over the attached email's body
+    and files as if they were the outer message's."""
+    if _is_embedded(msg) or not msg.is_multipart():
+        yield msg
+        return
+    for part in msg.get_payload():
+        yield from _own_parts(part)
+
+
+def _is_embedded(part: EmailMessage) -> bool:
+    return part.get_content_type() == "message/rfc822" and part.is_multipart()
+
+
+def _date(msg: EmailMessage) -> datetime | None:
+    try:
+        return parsedate_to_datetime(msg["Date"])
+    except (TypeError, ValueError):
+        return None
+
+
+def _embedded_bytes(part: EmailMessage) -> bytes:
+    """The attached email as an .eml file, the same on every extraction."""
+    verbatim = policy.default.clone(refold_source="none", cte_type="8bit")
+    raw = _MBOX_LINE_RE.sub(b"", part.get_payload(0).as_bytes(policy=verbatim), count=1)
+    numbers: dict[bytes, bytes] = {}
+    raw = _READPST_BOUNDARY_RE.sub(
+        lambda m: m[1] + numbers.setdefault(m[2], b"%d" % (len(numbers) + 1)) + m[3], raw
+    )
+    if not _READPST_ICS_PRODID_RE.search(raw):
+        return raw
+    date = _date(BytesParser(policy=policy.default).parsebytes(raw, headersonly=True))
+    raw = _READPST_ICS_FILENAME_RE.sub(lambda m: m[1] + READPST_ICS_NAME.encode("ascii"), raw)
+    return _READPST_DTSTAMP_RE.sub(lambda m: _stable_dtstamp(m[0], date), raw)
+
+
+def _embedded_name(part: EmailMessage, subject: str) -> str:
+    """A file name for an attached email: its own when it has one, else its
+    subject. No "/", which marks a file that came out of another."""
+    name = part.get_filename() or subject or "Attached message"
+    name = " ".join(re.sub(r"[/\\\x00-\x1f\x7f]", " ", name).split())
+    if name.lower().endswith(".eml"):
+        name = name[:-4]
+    return (name[:_EMBEDDED_NAME_MAX].strip() or "Attached message") + ".eml"
+
+
+def _embedded_attachments(part: EmailMessage, path: Path, depth: int) -> list[Attachment]:
+    """An email attached to an email: the email itself as an .eml file, then
+    its own attachments as ``<name>.eml/<file>``, the way a zip's files follow
+    the zip. The email's page lists them, and each is converted like any other."""
+    try:
+        raw = _embedded_bytes(part)
+    except Exception as exc:  # noqa: BLE001 - an empty file gets a placeholder and an exceptions row
+        log.warning("%s: an attached email could not be read: %s", path.name, exc)
+        return [Attachment(_embedded_name(part, ""), b"", "message/rfc822")]
+    if depth >= MAX_EMBEDDED_DEPTH:
+        log.warning("%s: emails attached to emails nest too deep; the last is not opened", path.name)
+        return [Attachment(_embedded_name(part, ""), raw, "message/rfc822")]
+    try:
+        inner = _parse_message(raw, path, "", depth + 1)
+    except Exception as exc:  # noqa: BLE001 - the outer message must survive; converting the .eml reports it
+        log.warning("%s: an attached email could not be read: %s", path.name, exc)
+        return [Attachment(_embedded_name(part, ""), raw, "message/rfc822")]
+    name = _embedded_name(part, inner.subject)
+    out = [Attachment(name, raw, "message/rfc822")]
+    out += [Attachment(f"{name}/{a.filename}", a.content, a.content_type) for a in inner.attachments]
+    return out
 
 
 def _header(msg: EmailMessage, name: str) -> str:
@@ -551,14 +640,13 @@ def merge_bcc(kept: MessageModel, other: MessageModel) -> None:
 
 
 def parse_eml(path: Path, folder: str = "") -> MessageModel:
-    with path.open("rb") as fh:
-        msg: EmailMessage = BytesParser(policy=policy.default).parse(fh)
+    return _parse_message(path.read_bytes(), path, folder)
 
-    date: datetime | None
-    try:
-        date = parsedate_to_datetime(msg["Date"])
-    except (TypeError, ValueError):
-        date = None
+
+def _parse_message(raw: bytes, path: Path, folder: str, depth: int = 0) -> MessageModel:
+    msg: EmailMessage = BytesParser(policy=policy.default).parsebytes(raw)
+    date = _date(msg)
+    parts = list(_own_parts(msg))
 
     body_part = msg.get_body(preferencelist=("html", "plain"))
     if body_part is None:
@@ -572,7 +660,7 @@ def parse_eml(path: Path, folder: str = "") -> MessageModel:
     # PDF without any network access.
     inline_cids: set[str] = set()
     has_images = bool(_IMG_RE.search(body_html))  # data: images already in the source
-    for part in msg.walk():
+    for part in parts:
         cid = (part["Content-ID"] or "").strip("<>")
         if not cid or part.is_multipart():
             continue
@@ -590,8 +678,11 @@ def parse_eml(path: Path, folder: str = "") -> MessageModel:
 
     attachments: list[Attachment] = []
     had_rtf_body = False
-    for part in msg.walk():
-        if part.is_multipart() or part is body_part:
+    for part in parts:
+        if part is body_part:
+            continue
+        if _is_embedded(part):
+            attachments += _embedded_attachments(part, path, depth)
             continue
         if (part["Content-ID"] or "").strip("<>") in inline_cids:
             continue
