@@ -423,6 +423,14 @@ output/
   tall for a page, is listed on a page added at the end. If a spreadsheet
   cannot be checked, the added page says so. A large hidden sheet can add many
   pages: `--survey` gives the count beforehand.
+* **Word documents keep their dates and show their comments.** An automatic
+  date in a letter would print as the day of the conversion. In a .docx, dates
+  and file names print as they were last saved. A page added at the end lists
+  the comments, any hidden or white text, and each tracked change, with who
+  made it and when. The older .doc, .rtf and .odt formats get the same page,
+  but an automatic date in them still prints as the day of the conversion, and
+  the added page warns of it. If a document cannot be checked, the added page
+  says so.
 * **Presentations include what a slide show hides.** Hidden slides print in
   their place, and a page added at the end says which they are. The same page
   holds the speaker notes and comments, slide by slide, with the name of each

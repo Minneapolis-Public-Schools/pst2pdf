@@ -39,7 +39,7 @@ from email.utils import parsedate_to_datetime
 from html import escape
 from pathlib import Path
 
-from . import confine, pdfclean, presentation, spreadsheet, textpdf
+from . import confine, pdfclean, presentation, spreadsheet, textpdf, worddoc
 from .model import Attachment, ConvertedAttachment, MessageModel, Options
 
 try:  # POSIX only, and imported here so the fork hook never has to (see below)
@@ -704,6 +704,9 @@ class Converter:
         if ext in spreadsheet.EXTS:
             src, prepared = self._prepare_workbook(att, src, tmp)
         deck = ext in presentation.EXTS
+        written = None
+        if ext in worddoc.EXTS:
+            src, written = self._prepare_document(att, src, tmp)
         produced = self._soffice(src, "pdf", tmp, presentation.PDF_FILTER if deck else "pdf")
         # Office exports carry link annotations (and can carry attached files);
         # the same pass-through hygiene as for PDF attachments applies.
@@ -721,12 +724,33 @@ class Converter:
                     note = spreadsheet.UNCHECKED
             if note:
                 clean = self._add_pages(clean, note, tmp)
+        elif ext in worddoc.EXTS:
+            note = worddoc.UNCHECKED if written is None else worddoc.supplement(written)
+            if note:
+                clean = self._add_pages(clean, note, tmp)
         elif deck:
             slides = self._read_deck(att, src, tmp)
             note = presentation.UNCHECKED if slides is None else presentation.supplement(slides, pdf_page_count(clean))
             if note:
                 clean = self._add_pages(clean, note, tmp)
         return clean, method
+
+    def _prepare_document(self, att: Attachment, src: Path, tmp: Path) -> tuple[Path, worddoc.Document | None]:
+        """The document to print, with its saved dates where that is possible,
+        and what its pages do not show; or None when it cannot be read."""
+        native = src.suffix[1:] in worddoc.NATIVE_EXTS
+        try:
+            source = src if native else self._soffice(src, "docx", tmp)
+            document = self._layout(worddoc.prepare, source.read_bytes())
+        except _Placeholder as exc:
+            log.info("%s: could not read the comments: %s", att.filename, exc)
+            return src, None
+        if document is not None and native and document.content:
+            src.write_bytes(document.content)
+        elif document is not None and not native and document.dated:
+            # The pages come from the original, where these are worked out again.
+            document.recalculated = True
+        return src, document
 
     def _read_deck(self, att: Attachment, src: Path, tmp: Path) -> list[presentation.Slide] | None:
         """The notes, comments and hidden slides, or None when they cannot be read."""

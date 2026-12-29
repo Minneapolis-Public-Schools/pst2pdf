@@ -527,6 +527,14 @@ are the deliberate departures, recorded so the contract stays honest.
   page: cells not found in full, white text on no fill, and hidden rows and
   columns too many to name in the header. None from `prepare`, or an error in
   `review`, adds the page that says the workbook was not checked.
+* **`worddoc.prepare(content) -> Document | None`** reads a .docx: comments
+  with the words they are about, hidden text and white text (direct or from a
+  style), and tracked changes. `Document.content` is the file with the
+  `FROZEN` fields replaced by their saved results, and without a request to
+  hide tracked changes, or empty when nothing had to change. `recalculated`
+  makes `supplement` warn that a date or file name on the pages may come from
+  the conversion. None from `prepare` adds the page that says the document was
+  not checked.
 * **`presentation.read(content) -> list[Slide] | None`** reads a .pptx: each
   slide’s number, whether it is hidden, its notes and its comments (both kinds
   of comment part, replies included). The converter prints hidden slides

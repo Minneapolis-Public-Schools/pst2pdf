@@ -933,7 +933,8 @@ def test_soffice_invocation_is_isolated(converter, tmp_path):
         )
     )
     res = converter.convert(Attachment("memo.doc", b"\xd0\xcf\x11\xe0" + b"\x00" * 32, "application/msword"))
-    assert (res.status, res.method, res.page_count) == ("converted", "libreoffice", 1)
+    # The stub's page, and one saying the document could not be checked.
+    assert (res.status, res.method, res.page_count) == ("converted", "libreoffice", 2)
 
     lines = record.read_text().splitlines()
     argv = lines[0]
