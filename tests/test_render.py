@@ -405,6 +405,38 @@ def test_newsletter_table_stays_on_the_page(tmp_path):
 
 
 @needs_weasyprint
+def test_long_run_in_a_table_is_measured_in_slices(tmp_path, monkeypatch):
+    # Measuring a run without spaces used to lay out all the text left for
+    # every character of it, so a long one in a table cell seemed to hang.
+    # Counted rather than timed, so a slow machine cannot fail it.
+    from weasyprint.layout import preferred
+    from weasyprint.text.line_break import split_first_line
+
+    measured = []
+
+    def record(text, style, context, max_width, *args, **kwargs):
+        if max_width == 0 and style["overflow_wrap"] == "anywhere":
+            measured.append(len(text))
+        return split_first_line(text, style, context, max_width, *args, **kwargs)
+
+    monkeypatch.setattr(preferred, "split_first_line", record)
+    run = "".join(f"{i:04d}x" for i in range(300))
+    path = tmp_path / "run.eml"
+    write_eml(make_message(html=f"<table><tr><td>{run}</td><td>Farrightington</td></tr></table>"), path)
+    out = tmp_path / "run.pdf"
+    result = render.render_pdf(render.build_html(parse_eml(path)), out)
+
+    assert len(measured) >= len(run)  # it was measured, one character a line
+    assert max(measured) <= render._MIN_CONTENT_SLICE
+    assert result.offpage == 0
+    off, words = _words_off_page(out)
+    assert off == []
+    assert "Farrightington" in words
+    # Nothing of the run is lost, whatever lines it was broken into.
+    assert run in "".join(w for w in words if w != "Farrightington")
+
+
+@needs_weasyprint
 def test_offpage_boxes_counts_clipped_text(tmp_path):
     # Straight to render_pdf, skipping parse.clean_html: 14 columns of words
     # that cannot break are wider than a Letter page whatever the CSS says.

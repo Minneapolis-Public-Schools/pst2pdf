@@ -266,6 +266,11 @@ def _make_offline_fetcher():
     return OfflineFetcher(), blocked
 
 
+# Characters handed to WeasyPrint per min-content line. Such a line is one
+# character (or cluster) wide, so this is ample; see below.
+_MIN_CONTENT_SLICE = 200
+
+
 def _min_content_breaks_anywhere() -> None:
     """Make WeasyPrint's min-content width honour ``overflow-wrap: anywhere``
     for every text box, not only the ones that start a line.
@@ -282,6 +287,12 @@ def _min_content_breaks_anywhere() -> None:
     CSS definition of min-content under ``anywhere``. Real line layout is not
     touched. If a future WeasyPrint moves the function, this does nothing and
     the off-page check in :func:`render_pdf` still reports the result.
+
+    WeasyPrint lays out all the text that is left to find each of those
+    one-character lines, which is quadratic: a run of 5,000 characters without
+    a space in a table cell took 50 seconds, and each doubling takes four
+    times as long, so a message could seem to hang. Only the first ``_MIN_CONTENT_SLICE`` characters are measured, and
+    the whole text only when no line ends inside them.
     """
     try:
         from weasyprint.layout import preferred
@@ -300,6 +311,10 @@ def _min_content_breaks_anywhere() -> None:
                 args = (args[0], True, *args[2:])
             else:
                 kwargs["is_line_start"] = True
+            if len(text) > _MIN_CONTENT_SLICE:
+                result = original(text[:_MIN_CONTENT_SLICE], style, context, max_width, *args, **kwargs)
+                if result[2] is not None:  # the resume index: the line ended inside the slice
+                    return result
         return original(text, style, context, max_width, *args, **kwargs)
 
     split_first_line._pst2pdf = True
