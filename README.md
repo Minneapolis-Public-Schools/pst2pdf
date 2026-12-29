@@ -373,7 +373,9 @@ output/
   shown as plain text with a notice saying why. START HERE says how many.
   PDF attachments and Office documents keep their own layout and are not
   checked.
-* **Duplicates.** A message found in more than one folder appears once. An
+* **Duplicates.** A message found in more than one folder appears once, when
+  every copy carries the same attachments. If a copy has a file another lacks,
+  or a different version of it, each version stays. An
   attachment identical to an earlier one is replaced by a one-page note
   pointing to the first copy’s pages.
 * **Bookmarks and metadata carry no content.** Bookmarks are message numbers

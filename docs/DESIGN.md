@@ -160,8 +160,10 @@ With `--survey`:
 * `organize(models, options) -> list[Organized]` where
   `Organized = (model, folders, thread_id)` as a small dataclass defined in
   organize.py.
-* Message dedup (when `options.dedup_messages`): key is `message_id`, falling
-  back to `content_hash`. Keep the first in sorted-source order. Collect every
+* Message dedup (when `options.dedup_messages`): key is `message_id` with a
+  loose body fingerprint, falling back to `content_hash`, plus the name and
+  sha256 of every attachment in any order. Copies whose attachments differ are
+  all kept, since only one copy is shown. Keep the first in sorted-source order. Collect every
   folder in `folders`. Carry `bcc_addrs` from any duplicate onto the kept copy
   (`parse.merge_bcc`): only the sender’s copy records them, and an Inbox copy
   sorts before Sent Items.

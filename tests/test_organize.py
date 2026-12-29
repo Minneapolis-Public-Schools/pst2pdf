@@ -127,6 +127,42 @@ def test_dedup_keeps_different_messages_that_share_an_id(caplog):
     assert "shared@x" in message and "Inbox/1.eml" in message and "Inbox/2.eml" in message
 
 
+@pytest.mark.parametrize("message_id", ["m1@x", None])
+@pytest.mark.parametrize(
+    "other",
+    [
+        [],
+        [Attachment("figures.txt", b"altered", "text/plain")],
+        [Attachment("other.txt", b"numbers", "text/plain")],
+        [Attachment("figures.txt", b"numbers", "text/plain")] * 2,
+    ],
+    ids=["missing", "different bytes", "different name", "one more"],
+)
+def test_dedup_keeps_copies_whose_attachments_differ(message_id, other, caplog):
+    # Only one copy is shown, so a file only the other one carries would be lost.
+    figures = Attachment("figures.txt", b"numbers", "text/plain")
+    models = [
+        make_model("Archive/1.eml", message_id=message_id, content_hash="same", attachments=other),
+        make_model("Inbox/1.eml", message_id=message_id, content_hash="same", attachments=[figures]),
+    ]
+    with caplog.at_level("WARNING", logger="pst2pdf.organize"):
+        result = deduplicate(models)
+    assert sources(result) == ["Archive/1.eml", "Inbox/1.eml"]
+    if message_id:
+        assert "attachments differ" in caplog.text
+
+
+@pytest.mark.parametrize("message_id", ["m1@x", None])
+def test_dedup_collapses_copies_with_the_same_attachments_in_any_order(message_id):
+    a, b = Attachment("a.txt", b"a", "text/plain"), Attachment("b.txt", b"b", "application/octet-stream")
+    models = [
+        make_model("Inbox/1.eml", message_id=message_id, content_hash="same", attachments=[a, b]),
+        make_model("Sent/1.eml", message_id=message_id, content_hash="same", attachments=[b, a]),
+    ]
+    (kept,) = deduplicate(models)
+    assert kept.copies == 2 and len(kept.model.attachments) == 2
+
+
 def test_body_fingerprint_ignores_tags_urls_and_whitespace():
     from pst2pdf.organize import body_fingerprint
 

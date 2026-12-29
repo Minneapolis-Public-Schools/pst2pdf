@@ -134,7 +134,9 @@ communicating only through the dataclasses in `model.py`:
    rewrites the bytes rather than hashing around `DTSTAMP`, so every
    sha256 in the index, survey and manifest is the sha256 of the native
    file, and two extractions of one archive give identical attachments.
-3. **organize.py** — dedup by Message-ID (content hash fallback; calendar
+3. **organize.py** — dedup by Message-ID and body (content hash fallback),
+   and in either case the same attachments, since only one copy is shown and a
+   file only another copy carries would be lost (calendar
    items by an exact match of everything their page shows, since readpst’s
    UID differs in every copy and mailboxes’ copies can disagree), threading
    by References/In-Reply-To, Outlook Thread-Index, and subject plus shared
