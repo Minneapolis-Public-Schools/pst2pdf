@@ -89,7 +89,9 @@ RELEASE.zip` and includes them.
 Inside the container, `cli.build_volumes` orchestrates these modules, each
 communicating only through the dataclasses in `model.py`:
 
-1. **extract.py** — `readpst -j 0 -e -8`. `-j 0` is load-bearing: it is
+1. **extract.py** — `readpst -D -j 0 -e -8`. `-D` is load-bearing: without
+   it readpst skips the “Deleted Items” folder and everything under it, exits
+   0 and says nothing. So is `-j 0`: it is
    readpst’s only serial mode. Any `-j N` with N ≥ 1, `-j 1` included, still
    forks a child per folder, and the children race on output numbering and
    silently drop messages.

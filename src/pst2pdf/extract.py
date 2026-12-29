@@ -33,7 +33,9 @@ def extract_pst(pst_path: Path, work_dir: Path) -> Path:
     # children race on output file numbering and silently drop a random
     # subset of messages (-j 1 lost a few messages of a test archive, a
     # different few each run; -j 0 never lost one).
-    cmd = ["readpst", "-j", "0", "-e", "-8", "-o", str(work_dir), str(pst_path)]
+    # -D: without it readpst skips the "Deleted Items" folder and everything
+    # under it, exits 0, and says nothing.
+    cmd = ["readpst", "-D", "-j", "0", "-e", "-8", "-o", str(work_dir), str(pst_path)]
     log.info("extracting: %s", " ".join(cmd))
     result = subprocess.run(cmd, capture_output=True, text=True)
     if result.returncode != 0:

@@ -3,8 +3,7 @@ import subprocess
 from pst2pdf import extract
 
 
-def test_readpst_runs_serially(tmp_path, monkeypatch):
-    # Only -j 0 is serial. -j 1 still forks per folder and drops messages.
+def _command(tmp_path, monkeypatch) -> list[str]:
     calls = []
 
     def fake_run(cmd, **kwargs):
@@ -16,4 +15,15 @@ def test_readpst_runs_serially(tmp_path, monkeypatch):
     extract.extract_pst(tmp_path / "archive.pst", tmp_path / "work")
 
     (cmd,) = calls
+    return cmd
+
+
+def test_readpst_runs_serially(tmp_path, monkeypatch):
+    # Only -j 0 is serial. -j 1 still forks per folder and drops messages.
+    cmd = _command(tmp_path, monkeypatch)
     assert cmd[cmd.index("-j") + 1] == "0"
+
+
+def test_readpst_includes_the_deleted_items_folder(tmp_path, monkeypatch):
+    # Without -D readpst skips "Deleted Items" and its subfolders in silence.
+    assert "-D" in _command(tmp_path, monkeypatch)

@@ -373,6 +373,9 @@ output/
   shown as plain text with a notice saying why. START HERE says how many.
   PDF attachments and Office documents keep their own layout and are not
   checked.
+* **Deleted mail.** Messages in the archive’s Deleted Items folder, and in
+  folders under it, are included like any others. The index names the folder
+  each message came from.
 * **Duplicates.** A message found in more than one folder appears once, when
   every copy carries the same attachments. If a copy has a file another lacks,
   or a different version of it, each version stays. An
