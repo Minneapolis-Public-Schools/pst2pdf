@@ -825,3 +825,15 @@ def test_readpst_attachment_names_are_read_whole(tmp_path, written, name):
     ).encode())
     (attachment,) = parse.parse_eml(path).attachments
     assert attachment.filename == name and attachment.content == b"hi"
+
+
+def test_another_form_of_the_body_is_not_an_attachment(tmp_path):
+    path = tmp_path / "1.eml"
+    path.write_text(
+        'Subject: s\nMIME-Version: 1.0\nContent-Type: multipart/mixed; boundary="m"\n\n--m\nContent-Type: multipart/alternative; boundary="a"\n\n'
+        "--a\nContent-Type: text/plain\n\nplain\n--a\nContent-Type: text/html\n\n<p>html</p>\n--a--\n"
+        "--m\nContent-Type: image/png\nContent-ID: <not-used>\nContent-Disposition: inline\nContent-Transfer-Encoding: base64\n\niVBORw0KGgo=\n--m--\n"
+    )
+    model = parse.parse_eml(path)
+    assert "html" in model.body_html
+    assert [a.filename for a in model.attachments] == ["Unnamed attachment.png"]

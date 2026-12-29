@@ -78,6 +78,9 @@ released, you are welcome to be credited in its notes.
   in the exceptions table.
 * Attached PDFs and LibreOffice’s output are rebuilt page by page with
   scripts, form fields, annotations, embedded files and metadata removed.
+  What an annotation or form field shows is first drawn onto the page, and the
+  text of notes, hidden ones included, and the names of embedded files are
+  printed on a page added at the end, where a reviewer can see and redact them.
   Replacement and alternate text, layer names, comments, objects a page lists
   but never draws, and metadata inside JPEG and JPEG 2000 pictures go too.
 * The cropped-off parts of pictures in Office files are painted over. This

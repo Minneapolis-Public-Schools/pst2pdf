@@ -21,7 +21,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from . import render, searchreport
+from . import build, render, searchreport
 from .model import AttachmentSize, MessageBundle, Options, PageBudget, Plan, TypeTotal, WhatIf
 
 SURVEY_PDF_NAME = "Attachment survey.pdf"
@@ -481,6 +481,8 @@ def build_survey_html(options: Options, budget: PageBudget, stats: Any = None) -
         "survey.html",
         request_id=options.request_id,
         source=source_context(options),
+        build=build.describe(),
+        build_summary=build.summary(),
         prepared=_day(get("started", None)),
         budget=budget,
         top=_top_context(budget, REPORT_TOP),

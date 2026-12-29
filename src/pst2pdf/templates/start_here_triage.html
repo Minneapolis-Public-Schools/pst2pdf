@@ -67,6 +67,7 @@
 
   <h2>What this run found</h2>
   {%- include "_source.html" %}
+  {%- include "_build.html" %}
   <p class="found">Messages: {{ counts.messages | thousands }}
     {%- if counts.messages_found and counts.messages_found != counts.messages %}
     ({{ counts.messages_found | thousands }} in the archive, {{ counts.duplicates_removed | thousands }}

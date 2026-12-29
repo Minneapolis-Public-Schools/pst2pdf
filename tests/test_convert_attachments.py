@@ -424,7 +424,8 @@ def test_pdf_passthrough_strips_active_content(converter):
     assert "/AcroForm" in before.root_object and "/Names" in before.root_object
 
     res = converter.convert(Attachment("form.pdf", nasty, "application/pdf"))
-    assert (res.status, res.method, res.page_count) == ("passthrough", "pdf", 2)
+    # Its two pages, and one naming the file attached to it.
+    assert (res.status, res.method, res.page_count) == ("passthrough", "pdf", 3)
     assert res.pdf_path.parent == converter.out_dir
 
     after = PdfReader(str(res.pdf_path))

@@ -131,7 +131,9 @@ communicating only through the dataclasses in `model.py`:
    as an invalid `filename*=` first, leaving `( ) , ' [ ] @` unencoded, and the
    email parser stops there (“report (1).docx” became “report”, which nothing
    could convert): `_filename` reads the full name readpst writes after it.
-   Never call `get_filename()` directly. An email
+   Never call `get_filename()` directly. An attachment with no name arrives as
+   `Content-Disposition: inline` and used to be taken for body text and
+   dropped: `_unnamed` names it by its content. An email
    attached to an email arrives as an unnamed `message/rfc822` part, which
    `walk()` descends into: the inner email used to vanish and its files were
    listed as the outer message’s. `_own_parts` stops there, and
@@ -231,13 +233,19 @@ communicating only through the dataclasses in `model.py`:
    show (replacement text, undrawn objects, unknown keys, photo metadata) and,
    for LibreOffice output only, paints over the cropped-off parts of pictures.
    It must never change what shows: check a change to it by comparing renders.
+   A PDF’s annotations are drawn onto the page before they are removed, and
+   **pdfnotes.py** lists the rest (note text, hidden notes, unapplied redaction
+   boxes, names of attached files) on an added page. Highlights are drawn with
+   Multiply: an opaque one covered the words.
 6. **report.py + wordlist.py** — placeholders, cross-references, zip-contents
    sheets, the index, the exceptions table (front matter behind the index),
    START HERE, the DO NOT RELEASE pre-mark file, manifest.json, and the word
    list. **messagelist.py** writes the message list from the organized
    entries, not the bundles, so a message with no page has a row saying so.
-   START HERE and the manifest record the archive’s name, size and SHA-256
-   (`Options.source`). The name can be a person’s: never in a volume.
+   START HERE and the manifest record the build (**build.py**): the wrapper
+   passes the commit and image ID in as environment variables, and the code’s
+   own hash and the package versions are read inside the container.
+   They also record the archive’s name, size and SHA-256 (`Options.source`). The name can be a person’s: never in a volume.
    A converted attachment gets no sheet of its own; only an attachment
    with no pages of its own does. START HERE ends with “Largest attachments”:
    one sentence on how much of the total the top 10 fill, then a short table.
@@ -456,6 +464,8 @@ pst2pdf/
 │   ├── recover.py        # items readpst skips: tasks, notes, posts, folders outside the mailbox tree
 │   ├── render.py  templates/
 │   ├── confine.py        # keeps LibreOffice to its own files (Landlock)
+│   ├── pdfnotes.py       # notes, stamps and attached files of a PDF someone sent
+│   ├── build.py          # which commit, image and package versions made the output
 │   ├── pdfclean.py       # hidden data and cropped-off picture parts, out of converted PDFs
 │   ├── messagelist.py    # the message list CSV
 │   ├── convert.py  report.py  wordlist.py  assemble.py  premark.py

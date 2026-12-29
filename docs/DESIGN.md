@@ -217,8 +217,11 @@ With `--survey`:
     * Images: png jpg jpeg gif bmp tif tiff webp → Pillow → single- or
       multi-page PDF fit to Letter with margins, one page per frame.
     * pdf → pypdf pass-through that drops JavaScript, embedded files, form
-      fields (flattened where possible, otherwise removed), and all
-      annotations except none. Encrypted → placeholder “password protected”.
+      fields and all annotations. `_flatten_annotations` first draws every
+      visible appearance stream except those of links and popups into the page
+      (a highlight always with Multiply, so it cannot cover the words), and
+      `pdfnotes.collect` lists what the page then does not show for a page
+      `_add_pages` puts at the end. Encrypted → placeholder “password protected”.
     * txt csv log md json xml → `textpdf.render_text_pdf` (reportlab): the
       page the WeasyPrint `<pre>` made (Letter, 0.75 in margins plus the
       6 pt body margin, DejaVu Sans Mono 8.5 pt, 59 lines, wrapped at spaces
@@ -351,6 +354,13 @@ Letter size, the same font as messages, `font-variant-ligatures: none`,
   before extraction, which fails if the file’s size or time changed meanwhile.
   `_source.html` prints it on START HERE and the survey, and the manifest has
   a `source` block. It never goes in a volume.
+* `build.describe()` is the manifest’s `build` block, and `_build.html` prints
+  its version, commit, code hash and image ID on START HERE and the survey.
+  The code hash is worked out from the running package. The commit and image
+  ID come from the wrapper in `PST2PDF_COMMIT` (ending in `-modified` when the
+  code differs from it) and `PST2PDF_IMAGE_ID`, are checked against a pattern,
+  and are null when missing. The wrapper leaves the commit out when it has no
+  source fingerprint, since nothing then ties the image to the checkout.
 
 ### wordlist.py
 

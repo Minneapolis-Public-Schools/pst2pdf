@@ -97,7 +97,7 @@ class PstFile:
         return nid
 
     def item(self, folder: int, message_class: str | None, subject: str = "", files=(), to="Sam Roe", body="Body text", **extra) -> int:
-        """*files*: (name, content). *extra*: p1000=(type, value) sets property 0x1000."""
+        """*files*: (name or None, content). *extra*: p1000=(type, value) sets property 0x1000."""
         props = {0x0039: (TIME, filetime(WHEN)), 0x3007: (TIME, filetime(WHEN)), 0x0C1A: (TEXT, "Pat Doe"),
                  0x0042: (TEXT, "Pat Doe"), 0x0E07: (INT, 1), 0x0E04: (TEXT, to), 0x0037: (TEXT, subject), 0x1000: (TEXT, body)}
         if message_class is not None:
@@ -107,7 +107,7 @@ class PstFile:
         subnodes = [(0x671, self._block(_attachment_table(nids)), 0)] if files else []
         for nid, (name, content) in zip(nids, files):
             subnodes.append((nid, self._block(_properties({
-                0x3707: (TEXT, name), 0x3705: (INT, 1), 0x0E20: (INT, len(content)), 0x3701: (BINARY, content),
+                **({0x3707: (TEXT, name)} if name else {}), 0x3705: (INT, 1), 0x0E20: (INT, len(content)), 0x3701: (BINARY, content),
             })), 0))
         nid, self._next = self._next, self._next + 0x20
         self._node(nid, folder, {k: v for k, v in props.items() if v is not None}, subnodes)

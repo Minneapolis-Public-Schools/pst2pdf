@@ -288,3 +288,16 @@ def test_the_whole_name_of_an_attachment_survives_recovery(tmp_path):
     pst.item(pst.folder("Tasks"), "IPM.Task", "t", files=[(name, b"x") for name in NAMES])
     _, models = _recovered(tmp_path, pst)
     assert [a.filename for a in models["t"].attachments] == [n.replace('"', "'") for n in NAMES]
+
+
+@has_readpst
+def test_an_attachment_without_a_name_is_kept(tmp_path):
+    """readpst marks it "inline", and it was taken for part of the body."""
+    pst = PstFile()
+    pst.item(pst.folder("Inbox"), "IPM.Note", "s", files=[(None, b"%PDF-1.4 one"), ("ok.txt", b"hi"), (None, b"plain words")])
+    tree = extract.extract_pst(pst.write(tmp_path / "a.pst"), tmp_path / "extract")
+    (path,) = tree.rglob("*.eml")
+    model = parse.parse_eml(path)
+    # readpst writes them last to first.
+    assert [(a.filename, a.content) for a in model.attachments] == [
+        ("Unnamed attachment.txt", b"plain words"), ("ok.txt", b"hi"), ("Unnamed attachment 2.pdf", b"%PDF-1.4 one")]  # fmt: skip

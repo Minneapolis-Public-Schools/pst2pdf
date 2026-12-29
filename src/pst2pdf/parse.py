@@ -501,6 +501,26 @@ def _stable_dtstamp(content: bytes, date: datetime | None) -> bytes:
     )
 
 
+#: A part of one of these types with no name and no disposition is the message
+#: body in another form. readpst gives a real attachment a disposition.
+_BODY_TYPES = frozenset({"text/plain", "text/html", "text/calendar"})
+
+
+def _unnamed(part: EmailMessage, content: bytes, number: int) -> str:
+    """A name for an attachment that has none, with the extension its bytes
+    call for, so that it is converted and an archive is opened."""
+    from .convert import detect
+
+    kind, ext = detect("", part.get_content_type(), content)
+    if not kind and content.strip() and b"\0" not in content:
+        try:
+            content.decode("utf-8")
+            kind, ext = "text", "txt"
+        except UnicodeDecodeError:
+            pass
+    return "Unnamed attachment" + (f" {number}" if number > 1 else "") + (f".{ext}" if kind and ext else "")
+
+
 def _own_parts(msg: EmailMessage) -> Iterator[EmailMessage]:
     """The leaf parts of *msg* itself. An email attached to it is one part,
     not descended into: ``walk()`` would hand over the attached email's body
@@ -785,6 +805,7 @@ def _parse_message(raw: bytes, path: Path, folder: str, depth: int = 0) -> Messa
 
     attachments: list[Attachment] = []
     had_rtf_body = False
+    unnamed = 0
     for part in parts:
         if part is body_part:
             continue
@@ -794,14 +815,18 @@ def _parse_message(raw: bytes, path: Path, folder: str, depth: int = 0) -> Messa
         if (part["Content-ID"] or "").strip("<>") in inline_cids:
             continue
         filename = _filename(part)
-        if not filename and part.get_content_disposition() != "attachment":
-            continue
+        content = part.get_payload(decode=True) or b""
+        if not filename:
+            if part.get_content_disposition() is None and part.get_content_type() in _BODY_TYPES:
+                continue  # another form of the message body
+            unnamed += 1
+            filename = _unnamed(part, content, unnamed)
         if filename == RTF_BODY_NAME:
             had_rtf_body = True
             log.debug("%s: RTF body attachment skipped", path.name)
             continue
         filename, content = stable_readpst_ics(
-            filename or "attachment", part.get_payload(decode=True) or b"", date
+            filename, content, date
         )
         attachments.append(
             Attachment(

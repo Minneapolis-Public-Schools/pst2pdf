@@ -39,7 +39,7 @@ from email.utils import parsedate_to_datetime
 from html import escape
 from pathlib import Path
 
-from . import confine, pdfclean, presentation, spreadsheet, textpdf, worddoc
+from . import confine, pdfclean, pdfnotes, presentation, spreadsheet, textpdf, worddoc
 from .model import Attachment, ConvertedAttachment, MessageModel, Options
 
 try:  # POSIX only, and imported here so the fork hook never has to (see below)
@@ -332,30 +332,28 @@ def pdf_page_count(path: Path) -> int:
     return len(PdfReader(str(path)).pages)
 
 
-def _flatten_widgets(writer, page) -> int:
-    """Draw each visible form widget's normal appearance into the page content.
+def _flatten_annotations(writer, page) -> set[int]:
+    """Draw the normal appearance of each visible form widget, note, stamp and
+    other markup into the page content.
 
     Follows the PDF 1.7 appearance-stream algorithm (12.5.5): the form
     XObject's BBox, transformed by its Matrix, is fitted to the annotation
     Rect. A synthetic page carrying the appearance stream is merged in with
     pypdf's public page-merge API, so no private writer internals are used.
-    Returns how many widgets were flattened. Widgets without an appearance
-    stream (or hidden ones) are simply dropped by the caller.
+    Returns the positions of those drawn. The caller drops the rest, which
+    are hidden or have no appearance stream, and :mod:`pdfnotes` lists them.
     """
     from pypdf import PageObject, Transformation
     from pypdf.generic import ArrayObject, ContentStream, DictionaryObject, NameObject
 
     annots = page.get("/Annots")
     if not annots:
-        return 0
-    flattened = 0
-    for ref in list(annots):
+        return set()
+    flattened: set[int] = set()
+    for at, ref in enumerate(list(annots.get_object())):
         try:
             annot = ref.get_object()
-            if annot.get("/Subtype") != "/Widget":
-                continue
-            flags = int(annot.get("/F", 0))
-            if flags & 2 or flags & 32:  # Hidden, NoView
+            if annot.get("/Subtype") in pdfnotes.SILENT or pdfnotes.hidden(annot):
                 continue
             ap = annot.get("/AP")
             if not ap:
@@ -391,11 +389,21 @@ def _flatten_widgets(writer, page) -> int:
                 synth[NameObject("/Resources")] = resources.get_object()
             else:
                 synth[NameObject("/Resources")] = DictionaryObject()
-            synth.replace_contents(ContentStream(normal, writer))
+            look = ContentStream(normal, writer)
+            if annot.get("/Subtype") == "/Highlight":
+                # A viewer lets the text show through a highlight, whatever its
+                # appearance says. Drawn as it is, it can cover the words.
+                resources = DictionaryObject(synth["/Resources"])
+                states = DictionaryObject(resources["/ExtGState"].get_object() if "/ExtGState" in resources else {})
+                states[NameObject("/P2PMultiply")] = DictionaryObject({NameObject("/BM"): NameObject("/Multiply")})
+                resources[NameObject("/ExtGState")] = states
+                synth[NameObject("/Resources")] = resources
+                look.set_data(b"/P2PMultiply gs\n" + look.get_data())
+            synth.replace_contents(look)
             page.merge_transformed_page(synth, ctm, over=True)
-            flattened += 1
-        except Exception as exc:  # one bad widget must not sink the page
-            log.debug("widget flatten skipped: %s", exc)
+            flattened.add(at)
+        except Exception as exc:  # one bad annotation must not sink the page
+            log.debug("annotation not drawn: %s", exc)
     return flattened
 
 
@@ -405,7 +413,7 @@ def _num(value: float):
     return NumberObject(int(value)) if float(value).is_integer() else FloatObject(value)
 
 
-def sanitize_pdf(content: bytes, out_path: Path, crop_images: bool = False) -> dict[str, int]:
+def sanitize_pdf(content: bytes, out_path: Path, crop_images: bool = False, notes: list[str] | None = None) -> dict[str, int]:
     """Rebuild *content* page by page at *out_path* without active content.
 
     Only page objects are copied into a fresh writer, so document-level
@@ -413,9 +421,9 @@ def sanitize_pdf(content: bytes, out_path: Path, crop_images: bool = False) -> d
     never make it across. Page-level channels go too: the keys in
     :data:`SANITIZE_EXCLUDED_KEYS` are excluded recursively (so associated
     files, XMP on pages and on image XObjects, PieceInfo and thumbnails never
-    reach the writer), form widgets are flattened where they carry an
-    appearance stream, every remaining annotation (links, notes, file
-    attachments, widgets) is removed, and finally each page dictionary is
+    reach the writer), form widgets, notes, stamps and markup are flattened
+    where they carry an appearance stream, every annotation is then removed
+    (*notes* receives what the page does not show of them), and finally each page dictionary is
     reduced to :data:`PAGE_ALLOWED_KEYS` so unknown vendor keys cannot pass.
     :mod:`pdfclean` then takes out what the pages carry and do not show
     (*crop_images*: the cropped-off parts of pictures too).
@@ -438,7 +446,7 @@ def sanitize_pdf(content: bytes, out_path: Path, crop_images: bool = False) -> d
 
     stats = {"pages": 0, "flattened": 0, "annotations": 0}
     writer = PdfWriter()
-    for src in reader.pages:
+    for number, src in enumerate(reader.pages, start=1):
         src.pop("/B", None)
         page = writer.add_page(src, excluded_keys=SANITIZE_EXCLUDED_KEYS)
         annots = page.get("/Annots")
@@ -446,8 +454,13 @@ def sanitize_pdf(content: bytes, out_path: Path, crop_images: bool = False) -> d
             annots = annots.get_object()
         if annots:
             stats["annotations"] += len(annots)
-            stats["flattened"] += _flatten_widgets(writer, page)
+            drawn = _flatten_annotations(writer, page)
+            stats["flattened"] += len(drawn)
+            if notes is not None:
+                notes += pdfnotes.collect(number, annots, drawn)
         stats["pages"] += 1
+    if notes is not None:
+        notes += pdfnotes.attached_files(reader)
     writer.remove_annotations(subtypes=None)
     for page in writer.pages:
         for key in list(page.keys()):
@@ -904,12 +917,15 @@ class Converter:
 
     def _via_pdf(self, att: Attachment, ext: str, tmp: Path, method: str) -> tuple[Path, str]:
         out = tmp / "clean.pdf"
-        stats = sanitize_pdf(att.content, out)
+        notes: list[str] = []
+        stats = sanitize_pdf(att.content, out, notes=notes)
         if stats["annotations"]:
             log.info(
-                "%s: removed %d annotation(s), flattened %d form widget(s)",
+                "%s: removed %d annotation(s), drew %d onto the page",
                 att.filename, stats["annotations"], stats["flattened"],
             )
+        if notes:
+            out = self._add_pages(out, pdfnotes.supplement(notes), tmp)
         return out, method
 
     # -- text / HTML ------------------------------------------------------

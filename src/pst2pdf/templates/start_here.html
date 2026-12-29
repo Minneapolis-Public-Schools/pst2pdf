@@ -2,7 +2,7 @@
   00 START HERE.pdf: what is in the folder, this run's counts, and the Acrobat
   steps. Context: request_id, prepared, bates (are pages numbered?), counts,
   volumes, first_volume,
-  wordlist_name, message_list_name, source (for _source.html), manifest_name, premark_detail_name, natives_dir, keep_natives,
+  wordlist_name, message_list_name, source (for _source.html), build and build_summary (for _build.html), manifest_name, premark_detail_name, natives_dir, keep_natives,
   convert_attachments, exceptions_listed, order, dedup_messages,
   dedup_attachments, coverage (None or report.summarize_coverage() dict),
   appendix_volumes (rows, empty unless --appendix-over), appendix_over,
@@ -83,6 +83,7 @@
 
   <h2>What this run found</h2>
   {%- include "_source.html" %}
+  {%- include "_build.html" %}
   <p class="found">Messages: {{ counts.messages | thousands }} in the volumes
     {%- if counts.calendar_items %}, of which {{ counts.calendar_items | thousands }} {{ "is a calendar item" if counts.calendar_items == 1 else "are calendar items" }}{% endif %}.
     {%- include "_other_items.html" %}

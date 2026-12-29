@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from pypdf import PdfReader
 
-from pst2pdf import cli, extract, parse, render, report
+from pst2pdf import build, cli, extract, parse, render, report
 from pst2pdf.model import SourceFile
 
 from conftest import make_message, write_eml
@@ -130,7 +130,11 @@ def test_the_archives_hash_is_recorded_but_not_in_a_volume(tmp_path, monkeypatch
     manifest = json.loads((out / "manifest.json").read_text())
     assert manifest["source"] == {"name": pst.name, "size": 5004, "sha256": digest}
     assert "source" not in manifest["options"]
-    assert f"Archive SHA-256: {digest}" in capsys.readouterr().out
+    printed = capsys.readouterr().out
+    assert f"Archive SHA-256: {digest}" in printed and f"Made with: {build.summary()}" in printed
+    assert manifest["build"] == build.describe()
+    # Like the archive's name, only on the page that is kept back.
+    assert [build.code_sha256() in h for h in recorded_render] == ["Jane Doe mailbox" in h for h in recorded_render]
     naming = [h for h in recorded_render if "Jane Doe mailbox" in h]
     assert len(naming) == 1 and digest in naming[0]
     assert "Attachment survey" in naming[0] if mode == ["--survey"] else "What this run found" in naming[0]

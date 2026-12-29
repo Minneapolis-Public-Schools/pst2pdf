@@ -21,7 +21,7 @@ from dataclasses import dataclass, replace
 from datetime import date, datetime
 from pathlib import Path
 
-from . import __version__, archives, assemble, decisions, extract, messagelist, natives, organize, parse, recover, render, report, searchreport, survey, wordlist
+from . import __version__, archives, assemble, build, decisions, extract, messagelist, natives, organize, parse, recover, render, report, searchreport, survey, wordlist
 from . import calendar as icscal
 from .model import (
     AppendixItem,
@@ -1230,6 +1230,7 @@ def main(argv: list[str] | None = None) -> int:
     if not stats.get("archive_checked", True):
         print("Could not check the archive for items left out: compare the counts with the export report")
     print(f"Archive SHA-256: {stats['source'].sha256}")
+    print(f"Made with: {build.summary()}")
     return 1 if stats["errors"] else 0
 
 

@@ -323,7 +323,7 @@ them all.</p>
 ├── Message list - DO NOT RELEASE.csv   one row per message: people, folders, Message-ID, page range (keep back)
 ├── Redaction word list.txt        every sender and recipient name and address (keep back)
 ├── Pre-marked terms - DO NOT RELEASE.txt   per-term hit counts, only with --terms or --patterns (keep back)
-├── manifest.json                  the archive’s SHA-256, counts, per-volume SHA-256, page ranges, options used (keep back)
+├── manifest.json                  the archive’s SHA-256, the build, counts, per-volume SHA-256, page ranges, options used (keep back)
 └── Original attachments - DO NOT RELEASE/  only with --keep-natives: unredacted, never zipped
 </code></pre>
 <ul>
@@ -351,7 +351,8 @@ keeps all three in the header. Word, Excel, PowerPoint, and OpenDocument
 files are converted with LibreOffice. Images, text, and HTML go through the
 same renderer as messages. Tab- and comma-separated exports are laid out as
 tables. PDFs are re-saved with scripts, form fields, annotations, and
-embedded files removed. Forwarded messages and calendar items are rendered
+embedded files removed, after what they show is drawn onto the page (see
+“Attached PDFs keep what people added to them” below). Forwarded messages and calendar items are rendered
 like messages. An email attached to an email follows it as an attachment
 named after its subject, and the files attached to that inner email follow
 in turn. A calendar item shows its organizer and attendees, on its
@@ -388,6 +389,22 @@ in the manifest and at the end of the run’s messages. It is a fingerprint of
 the exact file: run <code>shasum -a 256 export.pst</code> on any copy, and the same
 result means the same file. The run stops if the archive changes while it is
 being read. The file name can be a person’s name, so no volume shows it.</li>
+<li><strong>The build that made the output</strong> is on START HERE, on the survey, in the
+manifest and at the end of the run’s messages: the version, the git commit,
+whether the code had changes that were not committed, a SHA-256 of the code
+itself and the ID of the Docker image. The manifest also lists the version
+of each program and library used, LibreOffice included, because a rebuilt
+image can hold newer ones that lay out a page differently. The commit is
+missing when the folder is a download and not a git checkout, and the commit
+and image ID are both missing when Docker is run without the wrapper.</li>
+<li><strong>Attached PDFs keep what people added to them.</strong> Stamps, typed text,
+highlights, drawings and filled-in form fields are drawn onto the page. A
+page added at the end lists what the page cannot show: the text of notes and
+comments, with who wrote them and when, hidden notes, redaction boxes that
+were never applied, and the names of files attached to the PDF. Those files
+are not included, so ask for the original if one matters.</li>
+<li><strong>Attachments without a name</strong> are kept and called “Unnamed attachment”,
+with an extension that fits what they hold. They used to be left out.</li>
 <li><strong>Attachments without pages of their own</strong> get a one-page note in their
 place. Anything that cannot be converted gets a placeholder saying why and
 a line in the exceptions table behind the index in Volume 01, so its file

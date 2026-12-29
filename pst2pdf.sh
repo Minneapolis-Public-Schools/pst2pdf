@@ -120,6 +120,21 @@ source_fingerprint() {
     )
 }
 
+# The commit this folder is at, for the output's record of what made it, with
+# "-modified" when the code differs from it. Nothing when this is not a git
+# checkout of its own (a downloaded copy can sit inside another repository).
+source_commit() {
+    local top commit
+    command -v git >/dev/null 2>&1 || return 0
+    top=$(git -C "$SCRIPT_DIR" rev-parse --show-toplevel 2>/dev/null) || return 0
+    [ "$top" -ef "$SCRIPT_DIR" ] || return 0
+    commit=$(git -C "$SCRIPT_DIR" rev-parse --verify HEAD 2>/dev/null) || return 0
+    if [ -n "$(git -C "$SCRIPT_DIR" status --porcelain -- src Dockerfile pyproject.toml pst2pdf.sh 2>/dev/null)" ]; then
+        commit="$commit-modified"
+    fi
+    printf '%s\n' "$commit"
+}
+
 # The whole run is one function, called on the last line. bash reads a script
 # as it executes it, so rewriting this file in place during a long conversion
 # (an editor or a tool saving it; git replaces files, which is harmless) made
@@ -289,6 +304,13 @@ main() {
             || die "Docker image build failed"
     fi
 
+    # What made the output, for START HERE and the manifest. Without a
+    # fingerprint nothing shows that the image matches this folder, so the
+    # commit is left out rather than guessed.
+    COMMIT=""
+    [ -z "$SOURCE" ] || COMMIT=$(source_commit)
+    IMAGE_ID=$("$DOCKER" image inspect "$IMAGE" --format '{{.Id}}' 2>/dev/null) || IMAGE_ID=""
+
     # --- convert --------------------------------------------------------------
     if [ "$SURVEY" -eq 1 ]; then
         step "Surveying \"$IN_NAME\" (page counts only, no volumes)"
@@ -313,6 +335,7 @@ main() {
         "$DOCKER" run --rm --network none \
             --cap-drop ALL --security-opt no-new-privileges --pids-limit 512 \
             --user "$(id -u):$(id -g)" -e HOME=/tmp -e TZ="$TZ_NAME" \
+            -e PST2PDF_COMMIT="$COMMIT" -e PST2PDF_IMAGE_ID="$IMAGE_ID" \
             -v "$IN_DIR/$IN_NAME":/in/"$IN_NAME":ro -v "$OUT_DIR":/out \
             ${TERMS_MOUNT[@]+"${TERMS_MOUNT[@]}"} \
             "$IMAGE" -v ${JOBS:+--jobs "$JOBS"} --request-id "$REQUEST" \

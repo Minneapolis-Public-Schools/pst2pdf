@@ -63,8 +63,9 @@ care:
   attachments and the archive’s own file name, size and SHA-256, and with
   `--search-report` they show the Purview query, which
   often names people, with the case, search and export names.
-* **`manifest.json`** records counts, file hashes, the archive’s file name
-  and the options used. It
+* **`manifest.json`** records counts, file hashes, the archive’s file name,
+  the options used, and the build: the git commit, the Docker image’s ID and
+  the versions of the programs in it. It
   can include attachment file names, the reviewers’ notes, and with
   `--search-report` the Purview query and the case, search and export names.
   The address of whoever ran the export is never read from the report.

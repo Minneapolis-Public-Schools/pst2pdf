@@ -28,7 +28,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from . import __version__, decisions, natives, render, searchreport, survey
+from . import __version__, build, decisions, natives, render, searchreport, survey
 from .model import AppendixItem, AttachmentEntry, MessageBundle, NativeFile, Options, PageRange, Plan, Volume
 
 START_HERE_NAME = "00 START HERE.pdf"
@@ -933,6 +933,8 @@ def build_start_here_html(options: Options, stats: Any, plan: Plan | None) -> st
         manifest_name=MANIFEST_NAME,
         message_list_name=MESSAGE_LIST_NAME,
         source=survey.source_context(options),
+        build=build.describe(),
+        build_summary=build.summary(),
         premark_detail_name=PREMARK_DETAIL_NAME,
         natives_dir=NATIVES_DIR_NAME,
         keep_natives=options.keep_natives,
@@ -978,6 +980,8 @@ def build_start_here_triage_html(options: Options, stats: Any, plan: Plan | None
         ],
         decisions=bool(options.decisions_file),
         source=survey.source_context(options),
+        build=build.describe(),
+        build_summary=build.summary(),
         order=options.order,
         search=searchreport.context(options.search_report),
     )
@@ -1286,6 +1290,7 @@ def write_manifest(
     opts["search_report"] = bool(options.search_report)  # the report itself goes in its own block
     doc = {
         "pst2pdf_version": __version__,
+        "build": build.describe(),
         "manifest_version": 2,
         "request_id": options.request_id,
         "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
