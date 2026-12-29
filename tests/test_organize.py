@@ -1,8 +1,9 @@
 import hashlib
+from datetime import datetime, timezone
 
 import pytest
 
-from pst2pdf.model import Options, Participant
+from pst2pdf.model import Attachment, Options, Participant
 from pst2pdf.organize import (
     Organized,
     deduplicate,
@@ -427,3 +428,59 @@ def test_dedup_merges_different_bcc_lists_once():
     ]
     [kept] = organize(models, opts())
     assert kept.model.bcc_addrs == 'Dave Roe, "Doe, Jane"'
+
+
+# ---------------------------------------------------------------------------
+# Calendar items: a copy only when the whole page is the same
+# ---------------------------------------------------------------------------
+
+
+def _event(source, **kw):
+    values = dict(
+        kind="calendar",
+        message_id=f"0x{abs(hash(source)):x}",  # readpst's UID: different in every copy
+        subject="Budget meeting",
+        from_addr="Alice Example <alice@example.com>",
+        to_addrs="Bob Example <bob@example.com>, Carol <carol@example.com>",
+        date=datetime(2026, 4, 21, 13, 30, tzinfo=timezone.utc),
+        body_html="<table><tr><th>Ends</th><td>14:00 UTC</td></tr></table><p>Agenda</p>",
+        participants=[
+            Participant("Alice Example", "alice@example.com"),
+            Participant("Bob Example", "bob@example.com"),
+            Participant("Carol", "carol@example.com"),
+        ],
+    )
+    values.update(kw)
+    return make_model(source, **values)
+
+
+def test_identical_calendar_items_are_shown_once():
+    first = _event("Alice/1.ics")
+    reordered = _event("Bob/1.ics", participants=[first.participants[i] for i in (0, 2, 1)],
+                       to_addrs="Carol <carol@example.com>, Bob Example <bob@example.com>")
+    (kept,) = organize([reordered, first], opts())
+    assert str(kept.model.source) == "Alice/1.ics"
+    assert kept.copies == 2 and kept.folders == ["Alice", "Bob"]
+
+
+@pytest.mark.parametrize("change", [
+    {"subject": "Budget Meeting"},
+    {"date": datetime(2026, 4, 28, 13, 30, tzinfo=timezone.utc)},
+    {"from_addr": "Bob Example <bob@example.com>"},
+    {"participants": [Participant("Alice Example", "alice@example.com")]},
+    {"body_html": "<table><tr><th>Ends</th><td>15:00 UTC</td></tr></table><p>Agenda</p>"},
+    {"attachments": [Attachment(filename="a.txt", content=b"x", content_type="text/plain")]},
+])
+def test_calendar_items_that_differ_at_all_are_both_kept(change):
+    assert len(organize([_event("Alice/1.ics"), _event("Bob/1.ics", **change)], opts())) == 2
+
+
+def test_no_dedup_messages_keeps_calendar_copies_too():
+    models = [_event("Alice/1.ics"), _event("Bob/1.ics")]
+    assert len(organize(models, opts(dedup_messages=False))) == 2
+
+
+def test_unreadable_calendar_items_are_never_duplicates():
+    blank = dict(subject="", date=None, from_addr="", to_addrs="", participants=[], message_id=None,
+                 body_html="<p>(calendar item could not be read)</p>", content_hash="same")
+    assert len(organize([_event("Alice/1.ics", **blank), _event("Bob/1.ics", **blank)], opts())) == 2

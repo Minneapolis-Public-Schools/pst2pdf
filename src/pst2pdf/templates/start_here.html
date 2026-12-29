@@ -81,7 +81,7 @@
     {%- if counts.calendar_items %}, of which {{ counts.calendar_items | thousands }} {{ "is a calendar item" if counts.calendar_items == 1 else "are calendar items" }}{% endif %}.
     {%- if counts.messages_found and counts.messages_found != counts.messages %}
     The archive held {{ counts.messages_found | thousands }}. {{ counts.duplicates_removed | thousands }}
-    {{ "was an extra copy" if counts.duplicates_removed == 1 else "were extra copies" }} of the same message
+    {{ "was an extra copy" if counts.duplicates_removed == 1 else "were extra copies" }} of the same message or calendar item
     (exported from more than one mailbox or folder) and {{ "is" if counts.duplicates_removed == 1 else "are" }} shown once.
     {%- endif %}
     {%- if counts.skipped_non_mail %} {{ counts.skipped_non_mail | thousands }} item{{ " was" if counts.skipped_non_mail == 1 else "s were" }}
@@ -131,8 +131,9 @@
   {%- if counts.blocked_urls %}
   <p class="found">Pictures hosted on the web were not fetched and appear blank.</p>
   {%- endif %}
-  {%- if counts.calendar_items %}
-  <p class="found">Calendar items show no organizer or attendees when the export did not include them.</p>
+  {%- if counts.calendar_without_people %}
+  <p class="found">{{ counts.calendar_without_people | thousands }} calendar item{{ " shows" if counts.calendar_without_people == 1 else "s show" }} no organizer or attendees,
+    because none could be read from the archive.</p>
   {%- endif %}
 
   <h2>How to redact a volume in Acrobat</h2>

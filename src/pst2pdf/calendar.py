@@ -51,6 +51,10 @@ def _cal_address(value) -> tuple[str, str]:
 
 
 def _display(name: str, addr: str) -> str:
+    if any(c in name for c in ",()<>"):
+        # "Last, First" is one person: render.split_addresses splits on commas
+        # outside quotes and drops the quotes from the page.
+        name = f'"{name}"'
     if name and addr:
         return f"{name} <{addr}>"
     return name or addr

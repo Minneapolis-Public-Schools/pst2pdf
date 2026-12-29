@@ -19,6 +19,7 @@ dependencies = [
     "pillow-heif>=0.20",
     "extract-msg>=0.50",
     "icalendar>=6",
+    "libpff-python>=20231205",  # calpeople.py: the people readpst leaves out of calendar items
     "openpyxl>=3.1",
 ]
 

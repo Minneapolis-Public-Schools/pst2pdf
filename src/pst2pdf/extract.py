@@ -5,6 +5,8 @@ import shutil
 import subprocess
 from pathlib import Path
 
+from . import calpeople
+
 log = logging.getLogger(__name__)
 
 
@@ -16,7 +18,9 @@ def extract_pst(pst_path: Path, work_dir: Path) -> Path:
     """Run readpst against *pst_path*, writing .eml files under *work_dir*.
 
     readpst recreates the PST folder hierarchy as directories, which is what
-    the rest of the pipeline mirrors into the output tree. Returns *work_dir*.
+    the rest of the pipeline mirrors into the output tree. The organizer and
+    attendees readpst leaves out of calendar items are then added to its .ics
+    files. Returns *work_dir*.
     """
     if shutil.which("readpst") is None:
         raise ExtractError(
@@ -36,4 +40,5 @@ def extract_pst(pst_path: Path, work_dir: Path) -> Path:
         raise ExtractError(
             f"readpst exited {result.returncode}: {result.stderr.strip()[-2000:]}"
         )
+    calpeople.add_people(pst_path, work_dir)
     return work_dir

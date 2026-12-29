@@ -60,12 +60,12 @@ so you never need to type a `docker` command yourself.
 
 ### Why a container
 
-* **Dependencies.** A conversion needs readpst to open the .pst, LibreOffice
-  to convert Word, Excel and PowerPoint attachments, WeasyPrint and its Pango
-  and Cairo libraries to lay out the pages, and a particular set of fonts,
-  including Chinese, Japanese, Korean and emoji. Installing all of that at
-  matching versions on every operating system would be a project of its own.
-  The container carries all of it.
+* **Dependencies.** A conversion needs readpst and libpff to read the .pst,
+  LibreOffice to convert Word, Excel and PowerPoint attachments, WeasyPrint
+  and its Pango and Cairo libraries to lay out the pages, and a particular
+  set of fonts, including Chinese, Japanese, Korean and emoji. Installing all
+  of that at matching versions on every operating system would be a project
+  of its own. The container carries all of it.
 * **The same output everywhere.** Every run uses the same software and the
   same fonts, so an archive produces the same pages on any computer, and a
   page count from `--survey` holds for the full run.
@@ -166,7 +166,7 @@ Layout:
     --survey            Count pages only, with no volumes (see below)
 
 Content:
-    --no-dedup-messages       Keep every copy of a duplicated message
+    --no-dedup-messages       Keep every copy of a duplicated message or calendar item
     --no-dedup-attachments    Repeat identical attachments in full
     --no-convert-attachments  A page naming each attachment instead of converting it
     --keep-natives            Also write the original attachment files to a folder
@@ -348,7 +348,12 @@ output/
   same renderer as messages. Tab- and comma-separated exports are laid out as
   tables. PDFs are re-saved with scripts, form fields, annotations, and
   embedded files removed. Forwarded messages and calendar items are rendered
-  like messages. A zip attachment gets one page listing its contents, and the
+  like messages. A calendar item shows its organizer and attendees, on its
+  page and in the index, where a personal appointment has only an organizer.
+  Copies of a calendar item from several mailboxes are shown once when
+  everything on the page is the same. If anything differs, such as the
+  attendee list, each version stays.
+  A zip attachment gets one page listing its contents, and the
   files inside it follow as attachments of their own.
 * **Attachments without pages of their own** get a one-page note in their
   place. Anything that cannot be converted gets a placeholder saying why and

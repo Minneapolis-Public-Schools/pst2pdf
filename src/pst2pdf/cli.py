@@ -110,6 +110,8 @@ def parse_tree(extract_root: Path, stats: dict) -> list[MessageModel]:
             elif suffix == ".ics":
                 models.append(icscal.parse_ics(path, folder=folder))
                 stats["calendar_items"] += 1
+                if not models[-1].participants:
+                    stats["calendar_without_people"] += 1
             else:
                 log.debug("skipping non-mail item: %s", path)
                 stats["skipped_non_mail"] += 1
@@ -631,7 +633,7 @@ def build_volumes(extract_root: Path, output_dir: Path, options: Options, work: 
     jobs = options.jobs or default_jobs()
     stats: dict = defaultdict(int)
     for key in (
-        "messages_found", "messages", "duplicates_removed", "calendar_items",
+        "messages_found", "messages", "duplicates_removed", "calendar_items", "calendar_without_people",
         "messages_with_images", "attachments", "attachments_converted",
         "attachments_crossref", "attachments_exceptions", "attachments_withheld", "attachments_omitted",
         "attachments_containers", "attachments_native",
@@ -652,6 +654,10 @@ def build_volumes(extract_root: Path, output_dir: Path, options: Options, work: 
     entries = organize.organize(models, options)
     stats["messages"] = len(entries)
     stats["duplicates_removed"] = len(models) - len(entries)
+    # As with "messages", what the volumes hold, not what the archive held.
+    shown = [e.model for e in entries if e.model.kind == "calendar"]
+    stats["calendar_items"] = len(shown)
+    stats["calendar_without_people"] = sum(1 for m in shown if not m.participants)
     containers = _expand_zips(entries, options) if options.expand_zips else {}
 
     stage("Rendering message pages")
@@ -870,7 +876,7 @@ def build_parser() -> argparse.ArgumentParser:
     layout.add_argument("--survey", action="store_true", help=f"count pages only: lay out messages and convert attachments as a full run would, then write '{survey.SURVEY_PDF_NAME}' and '{survey.SURVEY_CSV_NAME}' (every attachment, largest first) instead of volumes; --terms, --patterns and --keep-natives are ignored")
 
     content = parser.add_argument_group("content")
-    content.add_argument("--no-dedup-messages", dest="dedup_messages", action="store_false", help="keep every copy of a duplicated message")
+    content.add_argument("--no-dedup-messages", dest="dedup_messages", action="store_false", help="keep every copy of a duplicated message or calendar item")
     content.add_argument("--no-dedup-attachments", dest="dedup_attachments", action="store_false", help="repeat identical attachments in full instead of cross-referencing")
     content.add_argument("--no-convert-attachments", dest="convert_attachments", action="store_false", help="placeholder pages instead of converted attachments")
     content.add_argument("--decisions", type=Path, metavar="FILE", help=f"the reviewers' decisions: a --survey run's '{survey.SURVEY_CSV_NAME}' or a --triage run's '{natives.INDEX_CSV_NAME}', with its decision column filled in ('latest' keeps only the most recent copy of a recurring report and withholds the rest, each with a note; 'omit', which needs a note, leaves the attachment out and prints the note in its place)")

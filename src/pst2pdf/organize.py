@@ -83,8 +83,33 @@ def body_fingerprint(body_html: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+def _calendar_key(model: MessageModel) -> str:
+    """Everything a calendar item's page shows, compared exactly.
+
+    readpst's UID is different for every copy, so it cannot tell that two are
+    the same meeting. Each mailbox has its own copy, and those can disagree
+    (another organizer, a shorter attendee list), so a copy only counts as a
+    duplicate when its page would say the same thing. The order of the
+    attendees is the one difference ignored.
+    """
+    if model.date is None and not model.subject:
+        return _source_key(model)  # could not be read, so not known to be a copy of anything
+    shown = (
+        model.subject,
+        model.date.isoformat() if model.date else "",
+        model.from_addr,
+        sorted((p.name, p.address) for p in model.participants),
+        model.body_html,  # the end time, the place and the description
+        [(a.filename, hashlib.sha256(a.content).hexdigest()) for a in model.attachments],
+    )
+    return "calendar|" + hashlib.sha256(repr(shown).encode("utf-8", "surrogatepass")).hexdigest()
+
+
 def dedup_key(model: MessageModel) -> str:
-    """Message-ID plus the loose body fingerprint; content hash without an ID."""
+    """Message-ID plus the loose body fingerprint; content hash without an ID.
+    Calendar items have a key of their own."""
+    if model.kind == "calendar":
+        return _calendar_key(model)
     if model.message_id:
         return f"{model.message_id}|{body_fingerprint(model.body_html)}"
     return model.content_hash or _source_key(model)
@@ -132,7 +157,7 @@ class _UnionFind:
 
 def deduplicate(models: list[MessageModel], enabled: bool = True) -> list[Organized]:
     """Collapse duplicates by Message-ID and body fingerprint (content hash
-    fallback when there is no ID).
+    fallback when there is no ID), and calendar items by everything shown.
 
     Keeps the first copy in sorted-source order and records every folder the
     message was found in. Bcc recipients, which only the sender's copy

@@ -469,13 +469,13 @@ def test_start_here_contents(world):
     assert ("What you may release: only the redacted, sanitized copies of the volumes. Never release the word list, "
             "the manifest, or an unsanitized volume.") in text
     # Plain sentences, no semicolons.
-    assert "Messages: 4 in the volumes, of which 1 is a calendar item. The archive held 5. 1 was an extra copy of the same message (exported from more than one mailbox or folder) and is shown once." in text
+    assert "Messages: 4 in the volumes, of which 1 is a calendar item. The archive held 5. 1 was an extra copy of the same message or calendar item (exported from more than one mailbox or folder) and is shown once." in text
     assert "Attachments: 4. 2 were converted to pages. 1 was identical to an earlier one and is replaced by a note pointing to it. 1 could not be converted and is listed behind the index in Volume 01 of 01.pdf." in text
     assert "Pictures: 1 message contains pictures" in text
     assert "Pages: 19, numbered DOC-000001 to DOC-000019." in text
     assert "Order: grouped by conversation" in text
     assert "Word list: covers the names of everyone who sent, received, or was copied on a message." in text
-    assert "Calendar items show no organizer or attendees when the export did not include them." in text
+    assert "no organizer or attendees" not in text
     assert ";" not in re.sub(r"&[a-z]+;", "", re.sub(r"<style>.*?</style>", "", html, flags=re.DOTALL))
     # The Acrobat steps, in order, matching the 2025-2026 interface.
     steps = ["Open a volume.", "Mark the names.", "Page through.", "Apply and save."]
@@ -500,7 +500,7 @@ def test_start_here_optional_sentences(world):
     _, plan, opts = world
     stats = sample_stats()
     stats.update(rtf_fallbacks=3, blocked_urls=9, render_fallbacks=2, render_failures=[{"message": 2, "reason": "x"}],
-                 skipped_non_mail=2, calendar_items=0, attachments_containers=1)
+                 skipped_non_mail=2, calendar_items=3, calendar_without_people=2, attachments_containers=1)
     text = _text(report.build_start_here_html(opts, stats, plan))
     assert "3 messages arrived in a format whose layout could not be kept. Their text is shown unformatted." in text
     assert "Pictures hosted on the web were not fetched and appear blank." in text
@@ -508,7 +508,7 @@ def test_start_here_optional_sentences(world):
     assert "past the edge of the page" not in text  # no off-page fallbacks in this run
     assert "2 items were not messages (contacts or similar) and are not included." in text
     assert "1 was a zip archive whose files are counted here as attachments of their own." in text
-    assert "Calendar items show no organizer" not in text
+    assert "2 calendar items show no organizer or attendees, because none could be read from the archive." in text
     assert "followed by a list of the 2 items that could not be shown as pages" in text
 
 
