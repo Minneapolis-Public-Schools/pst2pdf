@@ -107,6 +107,18 @@ communicating only through the dataclasses in `model.py`:
    is C code reading an untrusted file: a crash costs the names, never the
    run, and START HERE counts the items left without any. OST-style 4K-page
    files (format 36) are not supported and only log a warning.
+   readpst also skips every task, sticky note, post and item of a class it
+   does not know, and every folder outside the mailbox’s own tree.
+   **recover.py** compares its debug log (`-d`, read through a named pipe,
+   since it is 10 KB per item) with the message nodes in the archive’s index,
+   and writes what is missing as `item-<node ID>.eml`, read with libpff in a
+   process with a time limit. Never decide by message class what readpst did:
+   the log says. What cannot be written goes in `<tree>-items.json`, then the
+   message list. A log that disagrees with the files written, or an index
+   that cannot be read, sets `archive_checked` false and START HERE says so.
+   pypff gives an item of a class it does not know no body or attachment
+   methods, so its body is read from its properties and its attachments are
+   only counted. `X-Pst2pdf-Item` is believed only in files with that name.
 2. **parse.py / calendar.py** — `.eml` and `.ics` into `MessageModel`. Parse
    also applies the body hygiene: hrefs become visible text, alt/title
    attributes and script/style/iframe/form elements are removed, so nothing
@@ -394,7 +406,7 @@ was removed. It is an error that points at `--triage`.
 ```
 pst2pdf/
 ├── Dockerfile            # python:3.12-slim-bookworm + pst-utils + WeasyPrint libs + LibreOffice (nogui) + Noto Sans CJK + Noto Color Emoji
-├── pyproject.toml        # hatchling; jinja2, weasyprint, pypdf, pdfplumber, reportlab, Pillow, extract-msg, icalendar, libpff-python
+├── pyproject.toml        # hatchling; jinja2, weasyprint, pypdf, pdfplumber, reportlab, Pillow, extract-msg, compressed-rtf, icalendar, libpff-python
 ├── pst2pdf.sh            # wrapper
 ├── PRIVACY.md            # what the tool does with data, and how that is enforced
 ├── SECURITY.md           # how to report a vulnerability, what counts
@@ -405,6 +417,7 @@ pst2pdf/
 │   ├── model.py          # shared dataclasses and Options
 │   ├── extract.py  parse.py  calendar.py  organize.py
 │   ├── calpeople.py      # organizers and attendees, which readpst leaves out of .ics files
+│   ├── recover.py        # items readpst skips: tasks, notes, posts, folders outside the mailbox tree
 │   ├── render.py  templates/
 │   ├── confine.py        # keeps LibreOffice to its own files (Landlock)
 │   ├── pdfclean.py       # hidden data and cropped-off picture parts, out of converted PDFs
@@ -416,7 +429,7 @@ pst2pdf/
 │   ├── textpdf.py        # plain text and delimited tables straight to PDF (reportlab)
 │   ├── embeddedcmap.py   # pdfminer reads embedded-CMap fonts (for premark)
 │   └── natives.py        # original attachment files: --triage IDs, files and index; --keep-natives
-└── tests/                # pytest; conftest.py builds .eml/.ics fixtures in-process
+└── tests/                # pytest; conftest.py builds .eml/.ics fixtures in-process, pstfile.py whole .pst files
 ```
 
 PDF rendering refuses all non-`data:` resource fetches (a custom WeasyPrint
@@ -427,7 +440,8 @@ the container runs with `--network none`.
 
 * **OCR** for image-only attachments and scanned PDFs, so Search & Redact can
   find text inside them (tesseract/ocrmypdf are available in bookworm).
-* **Contacts** (`.vcf`) are still skipped and counted.
+* **Contacts** (`.vcf`) and contact lists get no page: they are counted and
+  named in the message list.
 * **RTF-bodied messages** that readpst cannot convert fall back to the plain
   text body. A proper RTF pass is a future enhancement.
 * **Nested attachments**: attachments of a message attached as a file (a

@@ -78,10 +78,11 @@ def _attachment(entry: AttachmentEntry, bundle: MessageBundle, plan: Plan, optio
     return f"{text}: {what}" if what else text
 
 
-def build_csv(entries, bundles: list[MessageBundle], plan: Plan, options: Options, render_failures=(), unread=()) -> str:
+def build_csv(entries, bundles: list[MessageBundle], plan: Plan, options: Options, render_failures=(), unread=(), not_shown=()) -> str:
     """*entries*: the organized messages, in final order (message number is
     position + 1). *unread*: {"folder", "file", "reason"} for each item
-    of the archive that could not be parsed."""
+    of the archive that could not be parsed. *not_shown*: the items, and parts
+    of items, that recover.py could not turn into a page."""
     by_seq = {b.seq: b for b in bundles}
     header_only = {int(f["message"]): _line(f.get("reason")) for f in render_failures or ()}
     rows = []
@@ -89,7 +90,7 @@ def build_csv(entries, bundles: list[MessageBundle], plan: Plan, options: Option
         m = entry.model
         row = {
             "message": seq,
-            "type": "Calendar item" if m.kind == "calendar" else "Message",
+            "type": "Calendar item" if m.kind == "calendar" else m.item_type or "Message",
             "date": m.date.isoformat() if m.date else "",
             "from": _line(m.from_addr),
             "to": _line(m.to_addrs),
@@ -122,6 +123,12 @@ def build_csv(entries, bundles: list[MessageBundle], plan: Plan, options: Option
         rows.append(
             {"folders": item["folder"], "status": f"{MISSING}: it could not be read ({item['file']}: {_line(item['reason'])})"}
         )
+    for item in not_shown or ():
+        rows.append({
+            "folders": item["folder"],
+            **{k: _line(item.get(k)) for k in ("type", "date", "from", "subject")},
+            "status": f"{MISSING}: {_line(item['reason'])}",
+        })
     buf = io.StringIO()
     writer = csv.writer(buf, lineterminator="\r\n")
     writer.writerow(COLUMNS)
@@ -130,6 +137,6 @@ def build_csv(entries, bundles: list[MessageBundle], plan: Plan, options: Option
     return buf.getvalue()
 
 
-def write(entries, bundles, plan: Plan, options: Options, output_dir: Path, render_failures=(), unread=()) -> Path:
-    text = build_csv(entries, bundles, plan, options, render_failures, unread)
+def write(entries, bundles, plan: Plan, options: Options, output_dir: Path, render_failures=(), unread=(), not_shown=()) -> Path:
+    text = build_csv(entries, bundles, plan, options, render_failures, unread, not_shown)
     return survey.write_excel_csv(Path(output_dir) / report.MESSAGE_LIST_NAME, text)

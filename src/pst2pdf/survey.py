@@ -490,6 +490,7 @@ def build_survey_html(options: Options, budget: PageBudget, stats: Any = None) -
         dedup_attachments=options.dedup_attachments,
         convert_attachments=options.convert_attachments,
         settings=_settings(options),
+        counts={"archive_checked": get("archive_checked", True)},
         csv_name=SURVEY_CSV_NAME,
         search=searchreport.context(options.search_report),
     )

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import json
 import logging
 import re
 from collections.abc import Iterator
@@ -23,7 +24,7 @@ from html import escape
 from html.parser import HTMLParser
 from pathlib import Path
 
-from . import images
+from . import images, recover
 from .model import Attachment, MessageModel, Participant  # noqa: F401
 
 log = logging.getLogger(__name__)
@@ -700,7 +701,31 @@ def merge_bcc(kept: MessageModel, other: MessageModel) -> None:
 
 
 def parse_eml(path: Path, folder: str = "") -> MessageModel:
-    return _parse_message(path.read_bytes(), path, folder)
+    raw = path.read_bytes()
+    model = _parse_message(raw, path, folder)
+    if recover.FILE_NAME_RE.match(path.name):
+        _add_item_header(model, raw)
+    return model
+
+
+def _add_item_header(model: MessageModel, raw: bytes) -> None:
+    """What recover.py says about an item it wrote. Only its own files are
+    asked: a message from outside could carry the same header."""
+    line = raw.split(b"\r\n", 1)[0].decode("ascii", "replace")
+    name, _, value = line.partition(": ")
+    if name != recover.ITEM_HEADER:
+        return
+    item = json.loads(base64.b64decode(value))
+    if item["type"] == "Message":  # mail like any other, from a folder readpst does not visit
+        return
+    model.item_type = item["type"]
+    model.details = [(name, value) for name, value in item["details"]]
+    for name, value in model.details:
+        if name in ("Owner", "Assigned by"):  # for the redaction word list
+            is_address = "@" in value and " " not in value
+            person = Participant(name="" if is_address else value, address=value.lower() if is_address else "")
+            if person not in model.participants:
+                model.participants.append(person)
 
 
 def _parse_message(raw: bytes, path: Path, folder: str, depth: int = 0) -> MessageModel:

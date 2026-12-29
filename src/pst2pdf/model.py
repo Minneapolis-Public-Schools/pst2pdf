@@ -65,6 +65,10 @@ class MessageModel:
     # of content_hash, so a sender's copy and a recipient's copy still dedup,
     # and organize.deduplicate carries it onto whichever copy is kept.
     bcc_addrs: str = ""
+    # Only on an item recover.py read because readpst skips its kind: what it
+    # is ("Task", "Note") and what its page shows besides the usual header.
+    item_type: str = ""
+    details: list[tuple[str, str]] = field(default_factory=list)
 
 
 @dataclass

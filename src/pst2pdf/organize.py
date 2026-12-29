@@ -123,6 +123,8 @@ def dedup_key(model: MessageModel) -> str:
         key = f"{model.message_id}|{body_fingerprint(model.body_html)}"
     else:
         key = model.content_hash or _source_key(model)
+    if model.item_type:  # two tasks can differ in nothing but the due date
+        key += "|" + hashlib.sha256(repr((model.item_type, model.details)).encode("utf-8", "surrogatepass")).hexdigest()
     return key + _attachments_key(model)
 
 

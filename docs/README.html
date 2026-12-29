@@ -365,10 +365,22 @@ pages it is on, and what became of each attachment, with the reviewers’
 reason for any that was left out. Lawyers can start a log of withheld
 messages from a copy of it. It counts what was found in the archive, not
 what reached the volumes, so a message that could not be read or shown has a
-row whose status begins <code>NOT IN THE VOLUMES</code>. Contacts and other items that
-are not messages are counted on START HERE but not listed. A production run
+row whose status begins <code>NOT IN THE VOLUMES</code>, and so does each contact. A
+production run
 writes it; <code>--triage</code> and <code>--survey</code> do not. With <code>--no-bates</code> it gives the
 volume and the page of that PDF, but no page numbers.</li>
+<li><strong>Tasks, sticky notes, journal entries, posts, Teams messages</strong> and other
+items that are not ordinary email get pages like a message. The page says
+what the item is and, for a task, shows its status, dates and owner. The
+extraction tool, readpst, skips these without saying so, along with mail in
+folders outside the mailbox’s own folder tree. So every run compares what
+was extracted with the archive’s own index, item by item, and recovers what
+is missing. Whatever cannot be recovered is in the message list and counted
+on START HERE. If the comparison is not possible (an Outlook .ost file can
+use a format it cannot read), START HERE says so. For a type of item that
+libpff does not know, Teams messages included, the text is recovered but
+attachments are only counted. The hidden settings Outlook stores in a
+mailbox are not items and are left out.</li>
 <li><strong>The archive’s SHA-256</strong>, with its file name and size, is on START HERE,
 in the manifest and at the end of the run’s messages. It is a fingerprint of
 the exact file: run <code>shasum -a 256 export.pst</code> on any copy, and the same

@@ -505,7 +505,7 @@ def test_start_here_optional_sentences(world):
     assert "Pictures hosted on the web were not fetched and appear blank." in text
     assert "2 messages could not be laid out as sent and are shown as plain text, or as a header alone when even that failed." in text
     assert "past the edge of the page" not in text  # no off-page fallbacks in this run
-    assert "2 items were not messages (contacts or similar) and are not included." in text
+    assert "2 contacts are not in the volumes. The message list names them." in text
     assert "1 was a zip archive whose files are counted here as attachments of their own." in text
     assert "2 calendar items show no organizer or attendees, because none could be read from the archive." in text
     assert "followed by a list of the 2 items that could not be shown as pages" in text

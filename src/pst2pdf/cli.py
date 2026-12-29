@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import logging
 import os
+import re
 import secrets
 import sys
 import tempfile
@@ -20,7 +21,7 @@ from dataclasses import dataclass, replace
 from datetime import date, datetime
 from pathlib import Path
 
-from . import __version__, archives, assemble, decisions, extract, messagelist, natives, organize, parse, render, report, searchreport, survey, wordlist
+from . import __version__, archives, assemble, decisions, extract, messagelist, natives, organize, parse, recover, render, report, searchreport, survey, wordlist
 from . import calendar as icscal
 from .model import (
     AppendixItem,
@@ -87,6 +88,14 @@ def make_executor(jobs: int):
     return _SerialExecutor() if jobs == 1 else ProcessPoolExecutor(max_workers=jobs)
 
 
+def _contact_name(path: Path) -> str:
+    """The name on a .vcf file, for the message list."""
+    text = re.sub(r"\r?\n[ \t]", "", path.read_text("utf-8", "replace"))
+    found = re.search(r"^FN[^:\r\n]*:(.*)$", text, re.MULTILINE)
+    name = re.sub(r"\\(.)", r"\1", found.group(1)).strip() if found else ""
+    return "" if name == "(null)" else name
+
+
 def parse_tree(extract_root: Path, stats: dict) -> list[MessageModel]:
     """Parse every mail and calendar item under *extract_root* in sorted order.
 
@@ -97,6 +106,11 @@ def parse_tree(extract_root: Path, stats: dict) -> list[MessageModel]:
     """
     models: list[MessageModel] = []
     stats["unread"] = []
+    items = recover.load_report(extract_root)
+    stats["archive_checked"] = items["checked"]
+    stats["not_shown"] = [r for r in items["not_shown"] if not r.get("contact")]
+    stats["contacts"] = [r for r in items["not_shown"] if r.get("contact")]
+    stats["skipped_non_mail"] += len(stats["contacts"])
     # readpst wraps everything in one directory named after the archive; that
     # name means nothing to the reader, so folder paths start below it.
     children = [c for c in extract_root.iterdir() if c.is_dir()]
@@ -118,6 +132,9 @@ def parse_tree(extract_root: Path, stats: dict) -> list[MessageModel]:
             else:
                 log.debug("skipping non-mail item: %s", path)
                 stats["skipped_non_mail"] += 1
+                stats["contacts"].append({
+                    "folder": folder, "type": "Contact", "subject": _contact_name(path), "reason": "contacts are not converted",
+                })
         except Exception as exc:
             log.error("failed to parse %s: %s", path, exc)
             stats["errors"] += 1
@@ -678,6 +695,7 @@ def build_volumes(extract_root: Path, output_dir: Path, options: Options, work: 
     entries = organize.organize(models, options)
     stats["messages"] = len(entries)
     stats["duplicates_removed"] = len(models) - len(entries)
+    stats["other_items"] = sum(1 for e in entries if e.model.item_type)
     # As with "messages", what the volumes hold, not what the archive held.
     shown = [e.model for e in entries if e.model.kind == "calendar"]
     stats["calendar_items"] = len(shown)
@@ -694,6 +712,7 @@ def build_volumes(extract_root: Path, output_dir: Path, options: Options, work: 
 
     outcome = stats.get("decision_outcome")
     bundles = _build_bundles(entries, message_pdfs, converted, options, outcome.slots if outcome else None)
+    stats["messages_missing"] = len(entries) - len(bundles) + len(stats["unread"]) + len(stats["not_shown"])
     appendix = _assign_appendix(bundles, converted, options)
     _mark_containers(bundles, containers)
     files = natives.assign_ids(bundles) if options.triage else []
@@ -765,9 +784,9 @@ def build_volumes(extract_root: Path, output_dir: Path, options: Options, work: 
         stage("Writing guide, word list, and manifest")
         wordlist.write([e.model for e in entries], output_dir)
         messagelist.write(
-            entries, bundles, plan, options, output_dir, stats["render_failures"], stats["unread"]
+            entries, bundles, plan, options, output_dir, stats["render_failures"], stats["unread"],
+            [*stats["not_shown"], *stats["contacts"]],
         )
-        stats["messages_missing"] = len(entries) - len(bundles) + len(stats["unread"])
         if options.keep_natives:
             natives.write_kept(bundles, output_dir)
     stats["finished"] = datetime.now().astimezone()
@@ -1174,6 +1193,10 @@ def main(argv: list[str] | None = None) -> int:
         _print_triage_summary(stats)
     else:
         _print_volume_summary(stats)
+    if stats.get("messages_missing"):
+        print(f"Items not in the volumes: {stats['messages_missing']:,}")
+    if not stats.get("archive_checked", True):
+        print("Could not check the archive for items left out: compare the counts with the export report")
     print(f"Archive SHA-256: {stats['source'].sha256}")
     return 1 if stats["errors"] else 0
 

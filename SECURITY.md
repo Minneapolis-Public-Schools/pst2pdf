@@ -60,9 +60,11 @@ released, you are welcome to be credited in its notes.
   escalation, a process limit and your own user account. The archive and any
   terms, decisions or search report file are mounted read-only (from a
   report folder, only its Summary CSV).
-* The organizers and attendees of calendar items are read by a second .pst
-  library, libpff, in a process of its own that is stopped after 15 minutes.
-  If it fails, the run goes on and START HERE counts the items without them.
+* A second .pst library, libpff, reads the organizers and attendees of
+  calendar items, and the items readpst skips. Each job has a process of its
+  own, stopped after 15 and 30 minutes. If one fails, the run goes on, and
+  START HERE counts the calendar items without people and the items that could
+  not be read.
 * LibreOffice runs headless with a fresh profile for every file, with macros
   disabled, and is stopped after 120 seconds. It can open the system’s own
   files and the folder of the attachment it is converting, and nothing else,

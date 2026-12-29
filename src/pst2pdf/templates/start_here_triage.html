@@ -74,7 +74,13 @@
     Order:
     {%- if order == "thread" %} grouped by conversation, oldest conversation first.
     {%- elif order == "chrono" %} by date, oldest first.
-    {%- else %} by mailbox folder, then by date.{% endif %}</p>
+    {%- else %} by mailbox folder, then by date.{% endif %}
+    {%- include "_other_items.html" %}
+    {%- if counts.messages_missing %} <strong>{{ counts.messages_missing | thousands }} item{{ " is" if counts.messages_missing == 1 else "s are" }}
+    not here because {{ "it" if counts.messages_missing == 1 else "they" }} could not be read or shown.</strong>
+    The message list of a production run names {{ "it" if counts.messages_missing == 1 else "them" }}.{% endif %}
+    {%- if counts.skipped_non_mail %} {{ counts.skipped_non_mail | thousands }} contact{{ " is" if counts.skipped_non_mail == 1 else "s are" }} not included.{% endif %}</p>
+  {%- include "_unchecked.html" %}
   <p class="found">Attachments: {{ counts.attachments | thousands }} attached, {{ files | thousands }} different
     file{{ "" if files == 1 else "s" }} in the folder.
     {%- if counts.attachments_containers %} {{ counts.attachments_containers | thousands }}

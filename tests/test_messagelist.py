@@ -30,7 +30,8 @@ def _run(tmp_path, **options):
 def test_every_message_is_listed_with_the_pages_it_is_on(tmp_path, fake_render):  # noqa: F811
     _tree(tmp_path / "extract")
     stats, out = _run(tmp_path)
-    rows = _rows(out)
+    *rows, contact = _rows(out)
+    assert contact["type"] == "Contact" and contact["status"] == "NOT IN THE VOLUMES: contacts are not converted"
     assert [r["subject"] for r in rows] == ["Budget", "Re: Budget", "Lunch?"]
     assert {r["status"] for r in rows} == {"In the volumes"} and stats["messages_missing"] == 0
     first, second, undated = rows
@@ -53,7 +54,7 @@ def test_every_message_is_listed_with_the_pages_it_is_on(tmp_path, fake_render):
 def test_no_page_number_is_given_when_none_is_printed(tmp_path, fake_render):  # noqa: F811
     _tree(tmp_path / "extract")
     _, out = _run(tmp_path, stamp_bates=False)
-    for row in _rows(out):
+    for row in _rows(out)[:-1]:  # the last is the contact
         assert row["first_page"] == row["last_page"] == "" and row["volume_page"]
         assert "T-0" not in row["attachment_details"]
 
@@ -79,7 +80,7 @@ def test_a_message_that_is_not_in_the_volumes_says_so(tmp_path, monkeypatch, rec
     monkeypatch.setattr(render, "render_pdf", render_pdf)
     monkeypatch.setattr(cli, "_render_fallback", lambda *a, **k: False)
     stats, out = _run(tmp_path)
-    rows = _rows(out)
+    rows = _rows(out)[:-1]  # the last is the contact
     assert stats["messages_missing"] == 2 and stats["errors"] == 2
     lunch = next(r for r in rows if r["subject"] == "Lunch?")
     assert lunch["status"].startswith("NOT IN THE VOLUMES") and lunch["volume"] == ""

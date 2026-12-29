@@ -326,6 +326,17 @@ Letter size, the same font as messages, `font-variant-ligatures: none`,
   Header values get `white-space: nowrap; overflow-wrap: normal` so a name never
   wraps mid-way. Long recipient lists wrap between addresses only.
 
+### recover.py
+
+* `ReadpstLog(path)` is a context manager around the readpst call. `args` go
+  on its command line, and `seen`, `written` and `attached` are node IDs.
+* `recover(pst, tree, seen)` runs `python -m pst2pdf.recover`, which prints one
+  JSON line per item, and never raises. It adds `item-<node ID>.eml` files to
+  the tree and writes `{"checked", "not_shown"}` beside it, which
+  `load_report(tree)` returns to `cli.parse_tree`.
+* `MessageModel.item_type` and `details` come from these files only. They are
+  shown in the page header and count in `organize.dedup_key`.
+
 ### messagelist.py
 
 * `write(entries, bundles, plan, options, output_dir, render_failures, unread)`

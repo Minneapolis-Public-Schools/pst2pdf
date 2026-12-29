@@ -59,7 +59,7 @@
     {%- endif %}
     <li><strong>{{ wordlist_name }}</strong>: the names and email addresses of everyone who sent, received, or was copied
       on a message, ready to import into Acrobat&rsquo;s redaction search. Keep this file back.</li>
-    <li><strong>{{ message_list_name }}</strong>: one row for every message, to open in Excel: who sent and received it,
+    <li><strong>{{ message_list_name }}</strong>: one row for every message and other item, to open in Excel: who sent and received it,
       its folders{% if bates %}, its page numbers{% endif %}, and what became of each attachment.
       {%- if counts.messages_missing %} <strong>{{ counts.messages_missing | thousands }} item{{ " is" if counts.messages_missing == 1 else "s are" }}
       not in the volumes because {{ "it" if counts.messages_missing == 1 else "they" }} could not be read or shown.</strong>
@@ -85,13 +85,15 @@
   {%- include "_source.html" %}
   <p class="found">Messages: {{ counts.messages | thousands }} in the volumes
     {%- if counts.calendar_items %}, of which {{ counts.calendar_items | thousands }} {{ "is a calendar item" if counts.calendar_items == 1 else "are calendar items" }}{% endif %}.
+    {%- include "_other_items.html" %}
     {%- if counts.messages_found and counts.messages_found != counts.messages %}
     The archive held {{ counts.messages_found | thousands }}. {{ counts.duplicates_removed | thousands }}
     {{ "was an extra copy" if counts.duplicates_removed == 1 else "were extra copies" }} of the same message or calendar item
     (exported from more than one mailbox or folder) and {{ "is" if counts.duplicates_removed == 1 else "are" }} shown once.
     {%- endif %}
-    {%- if counts.skipped_non_mail %} {{ counts.skipped_non_mail | thousands }} item{{ " was" if counts.skipped_non_mail == 1 else "s were" }}
-    not {{ "a message" if counts.skipped_non_mail == 1 else "messages" }} (contacts or similar) and {{ "is" if counts.skipped_non_mail == 1 else "are" }} not included.{% endif %}</p>
+    {%- if counts.skipped_non_mail %} {{ counts.skipped_non_mail | thousands }} contact{{ " is" if counts.skipped_non_mail == 1 else "s are" }}
+    not in the volumes. The message list names {{ "it" if counts.skipped_non_mail == 1 else "them" }}.{% endif %}</p>
+  {%- include "_unchecked.html" %}
   <p class="found">Attachments: {{ counts.attachments | thousands }}.
     {%- if not convert_attachments and counts.attachments %} Attachments were not converted to pages for this run. Each is
     represented by a single page that names the file.

@@ -36,11 +36,12 @@
 {% block body %}
 {%- set is_cal = msg.kind == "calendar" %}
   <div class="header">
-    {%- if seq or folders or is_cal %}
+    {%- set kind = "Calendar item" if is_cal else msg.item_type %}
+    {%- if seq or folders or kind %}
     <p class="meta">
       {%- if seq %}<span class="msgno">Message {{ seq }}</span>{% endif %}
-      {%- if is_cal %}{% if seq %} &middot; {% endif %}<span class="kind">Calendar item</span>{% endif %}
-      {%- if folders %}{% if seq or is_cal %} &middot; {% endif %}<span class="folders">{{ "Folders" if folders|length > 1 else "Folder" }}: {{ folders | join(", ") }}</span>{% endif %}
+      {%- if kind %}{% if seq %} &middot; {% endif %}<span class="kind">{{ kind }}</span>{% endif %}
+      {%- if folders %}{% if seq or kind %} &middot; {% endif %}<span class="folders">{{ "Folders" if folders|length > 1 else "Folder" }}: {{ folders | join(", ") }}</span>{% endif %}
       {%- if copies and copies > 1 %} &middot; <span class="copies">{{ copies }} copies in the archive, shown once</span>{% endif %}
     </p>
     {%- endif %}
@@ -67,6 +68,9 @@
       </td></tr>
       {%- endif %}
       <tr><th>{{ "When" if is_cal else "Date" }}</th><td class="single">{% if msg.date %}{{ msg.date.strftime("%a, %d %b %Y %H:%M %Z").strip() }}{% else %}(unknown){% endif %}</td></tr>
+      {%- for name, value in msg.details %}
+      <tr><th>{{ name }}</th><td>{{ value }}</td></tr>
+      {%- endfor %}
     </table>
     {%- if msg.attachments %}
     <div class="attachments">
