@@ -290,7 +290,10 @@ A bad row stops the run before extraction. An `omit` or `latest` rule that
 matches nothing stops a production run before rendering, since the wrapper
 hides warnings and a typo would release the file;
 `--allow-unmatched-decisions` goes on and START HERE lists the rows, as a
-survey or triage run always does. Brackets in a filename are literal. A survey run with `--decisions` writes the CSV back with the
+survey or triage run always does. A row with a note and no decision stops a
+production run at once. Brackets in a filename are literal. `omit` rows apply
+before `latest` rows whatever their order, and the copy `latest` keeps must be
+one that is shown, since the notes on the others point to it. A survey run with `--decisions` writes the CSV back with the
 decisions carried on their rows, hand-added pattern rows appended, and an
 `outcome` column. A few daily reports can fill nearly all of the appendix
 pages. `omit`: the attachments a row covers are not produced. The row must

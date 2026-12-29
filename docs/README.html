@@ -510,6 +510,14 @@ it a <code>produce</code> row with its SHA-256. The same file attached to anothe
 on its own is not affected.</p>
 <p>A decision the tool does not know, an <code>omit</code> without a note, or a SHA-256 that
 is cut short stops the run before it starts, naming the line.</p>
+<p>A row with a note but no decision (“privileged”, and nothing else) stops a
+production run before it starts too, since the attachment would otherwise be
+produced. Type a decision, <code>produce</code> included, or clear the note. A survey or
+triage run lists these rows and carries them over to its CSV.</p>
+<p>The order of the rows does not matter between <code>omit</code> and <code>latest</code>: what is
+left out is settled first, and <code>latest</code> then keeps the most recent copy that
+is still shown. Where two <code>latest</code> rows cover the same attachment, the first
+one decides.</p>
 <p>An <code>omit</code> or <code>latest</code> row that matches no attachment stops a production run
 after the archive is read and before any volume is written. Usually the name
 has a typo, and the file it was meant for would otherwise be released in full.

@@ -406,7 +406,7 @@ def build_csv(budget: PageBudget, rules=None, outcome=None) -> str:
     added by hand (a filename or a pattern) follow at the end, and the
     outcome column says what each decision did."""
     rules = list(rules or [])
-    by_sha = {r.sha256: r for r in rules if r.sha256}
+    by_sha = {r.sha256: r for r in sorted(rules, key=lambda r: bool(r.decision)) if r.sha256}  # a decision over a bare note
     results = outcome.results() if outcome is not None else {}
     buf = io.StringIO()
     writer = csv.writer(buf, lineterminator="\r\n")
@@ -502,7 +502,7 @@ def build_survey_html(options: Options, budget: PageBudget, stats: Any = None) -
         dedup_attachments=options.dedup_attachments,
         convert_attachments=options.convert_attachments,
         settings=_settings(options),
-        counts={"archive_checked": get("archive_checked", True), "decisions_unmatched": get("decisions_unmatched", [])},
+        counts={"archive_checked": get("archive_checked", True), "decisions_unmatched": get("decisions_unmatched", []), "decisions_undecided": get("decisions_undecided", [])},
         csv_name=SURVEY_CSV_NAME,
         search=searchreport.context(options.search_report),
     )

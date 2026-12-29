@@ -79,6 +79,7 @@ class RunStats:
     appendix_items: int = 0  # distinct items in the appendix volumes
     messages_missing: int = 0  # items that could not be read or shown; the message list has a row for each
     decisions_unmatched: list[str] = field(default_factory=list)  # --decisions: rows that matched no attachment, described
+    decisions_undecided: list[str] = field(default_factory=list)  # survey and triage: rows with a note and no decision
     archive_checked: bool = True  # False: recover.py could not compare what was extracted with the archive's own index
     other_items: int = 0  # in the volumes, after dedup: tasks, notes and other items recover.py read
     skipped_non_mail: int = 0
@@ -894,6 +895,7 @@ def _counts(stats: RunStats, plan: Plan | None, options: Options) -> dict[str, A
         "messages_missing": stats.messages_missing,
         "archive_checked": stats.archive_checked,
         "decisions_unmatched": list(stats.decisions_unmatched or []),
+        "decisions_undecided": list(stats.decisions_undecided or []),
         "other_items": stats.other_items,
         "skipped_non_mail": stats.skipped_non_mail,
         "rtf_fallbacks": stats.rtf_fallbacks,

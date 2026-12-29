@@ -622,8 +622,11 @@ are the deliberate departures, recorded so the contract stays honest.
   with only a `sha256`, the attachments sharing that attachment’s name. Of
   the distinct copies it covers, the one whose latest carrying message is
   most recent (message date, then position) is kept; every other copy is
-  withheld unless a `produce` row names its sha256. Rules apply in file
-  order and an earlier rule’s decision stands. `Outcome` holds sha256 →
+  withheld unless a `produce` row names its sha256. `omit` rules apply
+  first, then `latest` rules in file order, and what an earlier `latest` rule
+  kept or withheld stands. A copy inside a withheld zip or attached email is
+  not shown there, so `apply` repeats without those slots until every copy a
+  note points to is shown. `Outcome` holds sha256 →
   `Withheld` (rule, report name, copies, kept sha256, the message showing
   the kept copy in full, its date and subject) and per-rule match counts and
   kept copies. `Withheld.reason(withheld_by)` says the copy was “withheld at
@@ -657,7 +660,10 @@ are the deliberate departures, recorded so the contract stays honest.
   `latest` rule in `Outcome.unmatched` raises `decisions.Unmatched` in a
   production run (exit 2) unless `Options.allow_unmatched_decisions`.
   Otherwise `describe_unmatched` gives `RunStats.decisions_unmatched`, which
-  `_unmatched.html` prints on START HERE (both kinds) and the survey. An
+  `_unmatched.html` prints on START HERE (both kinds) and the survey. `load` also returns rows with a note and no
+  decision (`Rule.decision == ""`). `check_notes` refuses them for a
+  production run, from `cli.main` before extraction. Other runs report them as
+  `RunStats.decisions_undecided`. An
   unmatched `produce` row never stops a run: it can only withhold too much.
 * `survey.build_csv(budget, rules, outcome)` adds `decision`, `note` and
   `outcome` columns: a sha256 rule’s decision stays on its row, the others
@@ -676,8 +682,7 @@ are the deliberate departures, recorded so the contract stays honest.
   produced. A row with a `sha256` covers exactly those bytes, so the row for
   one `Budget.xlsx` never omits another file of the same name; only a row
   with no `sha256` matches by `filename` or pattern. A `produce` row with a
-  `sha256` exempts those bytes, and an earlier rule’s decision stands, as
-  for `latest`. `Omitted(rule)` has the same `reason()`, `summary()` and
+  `sha256` exempts those bytes, as for `latest`. `Omitted(rule)` has the same `reason()`, `summary()` and
   `outcome()` as `Withheld`: the reason is the reviewers’ note as written (a full
   stop added when it has none), the summary `Not included: {note}`. The
   note is required because it is the only explanation the pages give:

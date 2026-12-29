@@ -260,11 +260,14 @@ def _apply_decisions(entries, options: Options, stats: dict) -> dict[str, decisi
     if not options.decisions_file:
         return {}
     rules = decisions.load(options.decisions_file)
+    if not (options.survey or options.triage):
+        decisions.check_notes(rules, options.decisions_file)
     outcome = decisions.apply(entries, rules)
     stats["decision_rules"] = rules
     stats["decision_outcome"] = outcome
     unmatched = outcome.unmatched(rules)
     stats["decisions_unmatched"] = decisions.describe_unmatched(entries, unmatched)
+    stats["decisions_undecided"] = decisions.describe_undecided(rules)
     if not (options.survey or options.triage or options.allow_unmatched_decisions):
         stopping = [r for r in unmatched if r.decision != "produce"]
         if stopping:
@@ -282,7 +285,7 @@ def _apply_decisions(entries, options: Options, stats: dict) -> dict[str, decisi
         "rules": [
             {
                 "line": r.line,
-                "decision": r.decision,
+                "decision": r.decision or None,
                 "filename": r.filename or None,
                 "sha256": r.sha256 or None,
                 "note": r.note or None,
@@ -1126,7 +1129,9 @@ def main(argv: list[str] | None = None) -> int:
         if not args.decisions.is_file():
             parser.error(f"decisions file not found: {args.decisions}")
         try:
-            decisions.load(args.decisions)  # a bad row stops the run now, not after an hour of conversion
+            rules = decisions.load(args.decisions)  # a bad row stops the run now, not after an hour of conversion
+            if not (args.survey or args.triage):
+                decisions.check_notes(rules, args.decisions)
         except ValueError as exc:
             parser.error(str(exc))
     try:
@@ -1215,6 +1220,10 @@ def main(argv: list[str] | None = None) -> int:
     if stats.get("decisions_unmatched"):
         print(f"Decision rows that matched no attachment: {len(stats['decisions_unmatched']):,}")
         for line in stats["decisions_unmatched"]:
+            print(f"  {line}")
+    if stats.get("decisions_undecided"):
+        print(f"Decision rows with a note but no decision: {len(stats['decisions_undecided']):,}")
+        for line in stats["decisions_undecided"]:
             print(f"  {line}")
     if stats.get("messages_missing"):
         print(f"Items not in the volumes: {stats['messages_missing']:,}")

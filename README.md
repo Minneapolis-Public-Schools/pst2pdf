@@ -532,6 +532,16 @@ on its own is not affected.
 A decision the tool does not know, an `omit` without a note, or a SHA-256 that
 is cut short stops the run before it starts, naming the line.
 
+A row with a note but no decision (“privileged”, and nothing else) stops a
+production run before it starts too, since the attachment would otherwise be
+produced. Type a decision, `produce` included, or clear the note. A survey or
+triage run lists these rows and carries them over to its CSV.
+
+The order of the rows does not matter between `omit` and `latest`: what is
+left out is settled first, and `latest` then keeps the most recent copy that
+is still shown. Where two `latest` rows cover the same attachment, the first
+one decides.
+
 An `omit` or `latest` row that matches no attachment stops a production run
 after the archive is read and before any volume is written. Usually the name
 has a typo, and the file it was meant for would otherwise be released in full.

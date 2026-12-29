@@ -210,7 +210,7 @@ def build_index_csv(files: list[NativeFile], bundles: list[MessageBundle], rules
     decision, rows added by hand (a filename or a pattern) follow at the end,
     and the outcome column says what each decision did."""
     rules = list(rules or [])
-    by_sha = {r.sha256: r for r in rules if r.sha256}
+    by_sha = {r.sha256: r for r in sorted(rules, key=lambda r: bool(r.decision)) if r.sha256}  # a decision over a bare note
     results = outcome.results() if outcome is not None else {}
     by_seq = {b.seq: b for b in bundles}
     buf = io.StringIO()
