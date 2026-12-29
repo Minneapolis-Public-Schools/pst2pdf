@@ -612,13 +612,13 @@ are the deliberate departures, recorded so the contract stays honest.
   whose `decision` column is filled in. Columns are found by name, any case:
   `decision`, `filename`, `sha256`, `note`. Decisions are `latest`, `omit`
   and `produce`; anything else, a decision on a row with neither filename nor
-  sha256, or an `omit` row without a note, raises `ValueError` naming the
+  sha256, an `omit` row without a note, or a sha256 that is not 64 hex digits, raises `ValueError` naming the
   file and line. `cli.main` loads the
   file once before anything else runs, so a typo costs seconds, not a run.
 * `apply(entries, rules) -> Outcome`, on the organized messages after zip
   expansion and before conversion. A `latest` row covers the attachments
-  whose name matches its `filename` (exact, any case; a pattern with `*`,
-  `?` or `[`; the part after the last `/` counts, for files from a zip), or,
+  whose name matches its `filename` (exact, any case; a pattern with `*`
+  or `?`, brackets being literal; the part after the last `/` counts, for files from a zip), or,
   with only a `sha256`, the attachments sharing that attachment’s name. Of
   the distinct copies it covers, the one whose latest carrying message is
   most recent (message date, then position) is kept; every other copy is
@@ -653,9 +653,16 @@ are the deliberate departures, recorded so the contract stays honest.
   `attachments_withheld`. The manifest’s `decisions` block has the file’s
   sha256 and, per rule, its line, decision, filename, sha256, note,
   attachments matched, and sha256s kept and withheld.
+* `cli._apply_decisions` runs before any page is rendered. An `omit` or
+  `latest` rule in `Outcome.unmatched` raises `decisions.Unmatched` in a
+  production run (exit 2) unless `Options.allow_unmatched_decisions`.
+  Otherwise `describe_unmatched` gives `RunStats.decisions_unmatched`, which
+  `_unmatched.html` prints on START HERE (both kinds) and the survey. An
+  unmatched `produce` row never stops a run: it can only withhold too much.
 * `survey.build_csv(budget, rules, outcome)` adds `decision`, `note` and
-  `outcome` columns: a sha256 rule’s decision stays on its row, filename and
-  pattern rules are appended as rows of their own, and `outcome` says
+  `outcome` columns: a sha256 rule’s decision stays on its row, the others
+  (a filename, a pattern, a sha256 not in the archive) are appended as rows of
+  their own (`carried_rows`), and `outcome` says
   “produced: the latest of N copies” or “withheld: an earlier copy; the
   latest of N is attached to message M” (each `Withheld` or `Omitted`
   gives its own through `outcome()`). Fed back unchanged, it yields the

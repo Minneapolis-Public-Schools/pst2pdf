@@ -81,6 +81,7 @@
     The message list of a production run names {{ "it" if counts.messages_missing == 1 else "them" }}.{% endif %}
     {%- if counts.skipped_non_mail %} {{ counts.skipped_non_mail | thousands }} contact{{ " is" if counts.skipped_non_mail == 1 else "s are" }} not included.{% endif %}</p>
   {%- include "_unchecked.html" %}
+  {%- include "_unmatched.html" %}
   <p class="found">Attachments: {{ counts.attachments | thousands }} attached, {{ files | thousands }} different
     file{{ "" if files == 1 else "s" }} in the folder.
     {%- if counts.attachments_containers %} {{ counts.attachments_containers | thousands }}

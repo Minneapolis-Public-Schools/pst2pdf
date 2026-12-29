@@ -241,10 +241,8 @@ def build_index_csv(files: list[NativeFile], bundles: list[MessageBundle], rules
             "outcome": results.get(nf.sha256, ""),
         }
         writer.writerow([survey.excel_cell(row[c]) for c in INDEX_COLUMNS])
-    for rule in rules:
-        if not rule.sha256:
-            row = {"filename": rule.filename, "decision": rule.decision, "note": rule.note}
-            writer.writerow([survey.excel_cell(row.get(c, "")) for c in INDEX_COLUMNS])
+    for row in survey.carried_rows(rules, {f.sha256 for f in files}, outcome):
+        writer.writerow([survey.excel_cell(row.get(c, "")) for c in INDEX_COLUMNS])
     return buf.getvalue()
 
 

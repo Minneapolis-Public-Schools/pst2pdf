@@ -286,8 +286,11 @@ cross-reference, so each message says why for itself, and says the copy was
 `--withheld-by` name), a row in the
 exceptions table, and a count in START HERE and the manifest, whose
 `decisions` block records every rule, what it matched and what it kept.
-A bad row stops the run before extraction; a rule that matches nothing is
-warned about. A survey run with `--decisions` writes the CSV back with the
+A bad row stops the run before extraction. An `omit` or `latest` rule that
+matches nothing stops a production run before rendering, since the wrapper
+hides warnings and a typo would release the file;
+`--allow-unmatched-decisions` goes on and START HERE lists the rows, as a
+survey or triage run always does. Brackets in a filename are literal. A survey run with `--decisions` writes the CSV back with the
 decisions carried on their rows, hand-added pattern rows appended, and an
 `outcome` column. A few daily reports can fill nearly all of the appendix
 pages. `omit`: the attachments a row covers are not produced. The row must

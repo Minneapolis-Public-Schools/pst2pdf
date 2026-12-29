@@ -385,6 +385,20 @@ def excel_cell(value: Any) -> Any:
     return value
 
 
+def carried_rows(rules, listed: set[str], outcome) -> list[dict]:
+    """The decision rows that belong to no attachment's own row: a filename or
+    a pattern, or a sha256 that is not in this archive."""
+    matched = outcome.matched if outcome is not None else {}
+    return [
+        {
+            "filename": r.filename, "sha256": r.sha256, "decision": r.decision, "note": r.note,
+            "outcome": "matched no attachment" if matched.get(r.line) == 0 else "",
+        }
+        for r in rules
+        if r.sha256 not in listed
+    ]
+
+
 def build_csv(budget: PageBudget, rules=None, outcome=None) -> str:
     """Every distinct attachment, most pages first, one row each, with empty
     decision and note columns for the reviewers. After a run with ``--decisions`` the
@@ -423,10 +437,8 @@ def build_csv(budget: PageBudget, rules=None, outcome=None) -> str:
                 )
             ]
         )
-    for rule in rules:
-        if not rule.sha256:
-            row = {"filename": rule.filename, "decision": rule.decision, "note": rule.note}
-            writer.writerow([excel_cell(row.get(col, "")) for col in CSV_COLUMNS])
+    for row in carried_rows(rules, {a.sha256 for a in budget.attachments}, outcome):
+        writer.writerow([excel_cell(row.get(col, "")) for col in CSV_COLUMNS])
     return buf.getvalue()
 
 
@@ -490,7 +502,7 @@ def build_survey_html(options: Options, budget: PageBudget, stats: Any = None) -
         dedup_attachments=options.dedup_attachments,
         convert_attachments=options.convert_attachments,
         settings=_settings(options),
-        counts={"archive_checked": get("archive_checked", True)},
+        counts={"archive_checked": get("archive_checked", True), "decisions_unmatched": get("decisions_unmatched", [])},
         csv_name=SURVEY_CSV_NAME,
         search=searchreport.context(options.search_report),
     )

@@ -2,7 +2,7 @@
 
 The input is the survey's own ``Attachment survey.csv`` with its
 ``decision`` column filled in, in Excel. A row's ``filename`` (exact, any
-case, or a pattern with ``*`` and ``?``) or its ``sha256`` says which
+case, or a pattern with ``*`` and ``?``; brackets are ordinary characters) or its ``sha256`` says which
 attachments it covers; a row may be added by hand with only a pattern, for a
 report whose name changes daily (``DailyReport_*.xlsx``).
 
@@ -29,20 +29,36 @@ Decisions:
     ``latest`` or ``omit`` rule.
 
 Nothing is withheld silently: every withheld slot keeps a page, and the
-manifest records every rule and what it matched.
+manifest records every rule and what it matched. Nothing is produced silently
+against a decision either: an ``omit`` or ``latest`` row that matches no
+attachment (a typo, usually) stops a production run (``Unmatched``).
 """
 
 from __future__ import annotations
 
 import csv
+import difflib
 import fnmatch
 import io
+import re
+import unicodedata
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
 DECISIONS = ("latest", "omit", "produce")
-WILDCARDS = ("*", "?", "[")
+WILDCARDS = ("*", "?")
+OVERRIDE = "--allow-unmatched-decisions"
+
+
+class Unmatched(ValueError):
+    """Rows that ask for something to be left out and match no attachment."""
+
+
+def _fold(name: str) -> str:
+    """For comparing names: any case, and an accent typed on a Mac (a letter
+    and a combining mark) is the same as one from Windows (a single letter)."""
+    return unicodedata.normalize("NFC", unicodedata.normalize("NFC", name).casefold())
 
 
 @dataclass(frozen=True)
@@ -60,12 +76,12 @@ class Rule:
     def covers_name(self, name: str) -> bool:
         if not self.filename:
             return False
-        name = name.casefold()
+        name, wanted = _fold(name), _fold(self.filename)
         base = name.rsplit("/", 1)[-1]  # a file that came out of a zip is "zip/name"
         if self.pattern:
-            wanted = self.filename.casefold()
+            wanted = wanted.replace("[", "[[]")  # "Budget [final].xlsx" is a name, not a set of letters
             return fnmatch.fnmatchcase(name, wanted) or fnmatch.fnmatchcase(base, wanted)
-        return self.filename.casefold() in (name, base)
+        return wanted in (name, base)
 
 
 def withheld_at(withheld_by: str = "") -> str:
@@ -201,8 +217,15 @@ def load(path: Path | str) -> list[Rule]:
                 f"{path}:{line}: unknown decision {decision!r} (use {', '.join(DECISIONS[:-1])} or {DECISIONS[-1]}, or leave it blank)"
             )
         filename, sha = get(row, "filename"), get(row, "sha256").lower()
+        if filename[:1] == "'" and filename[1:2] in ("=", "+", "-", "@"):
+            filename = filename[1:]  # the quote survey.excel_cell put there
         if not filename and not sha:
             raise ValueError(f"{path}:{line}: the row has a decision but no filename or sha256 to apply it to")
+        if sha and not re.fullmatch(r"[0-9a-f]{64}", sha):
+            raise ValueError(
+                f"{path}:{line}: the sha256 is not a whole SHA-256 (64 digits and letters a to f): copy the cell again from the "
+                "survey or the attachment index, or clear it to match by filename"
+            )
         if decision == "omit" and not get(row, "note"):
             raise ValueError(
                 f"{path}:{line}: an omit row needs a note: it is printed where the attachment was attached, "
@@ -210,6 +233,33 @@ def load(path: Path | str) -> list[Rule]:
             )
         rules.append(Rule(line, decision, filename, sha, get(row, "note")))
     return rules
+
+
+def _plain(text: str) -> str:
+    """An attachment's name on one line of a terminal."""
+    return "".join(ch if ch.isprintable() else " " for ch in text)
+
+
+def describe_unmatched(entries, rules: list[Rule]) -> list[str]:
+    """One line for each of *rules* (rows that matched no attachment), with
+    what it may have been meant to match."""
+    names: dict[str, str] = {}  # folded -> as attached
+    for entry in entries:
+        for att in entry.model.attachments:
+            base = att.filename.rsplit("/", 1)[-1]
+            names.setdefault(_fold(base), base)
+    lines = []
+    for rule in rules:
+        line = f"row {rule.line}, {rule.decision}: {_plain(rule.filename) or rule.sha256}"
+        if rule.sha256 and rule.filename:
+            if any(rule.covers_name(name) for name in names.values()):
+                line += " (a file with this name is attached, but its contents, and so its sha256, are different)"
+        elif rule.filename and not rule.pattern:
+            close = difflib.get_close_matches(_fold(rule.filename), names, n=1, cutoff=0.75)
+            if close:
+                line += f" (did you mean {_plain(names[close[0]])}?)"
+        lines.append(line)
+    return lines
 
 
 def _when(dt: datetime | None) -> float:

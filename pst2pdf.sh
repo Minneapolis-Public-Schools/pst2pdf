@@ -78,6 +78,10 @@ Content:
                               recent copy of a recurring report; the earlier copies are
                               withheld, each with a one-page note. "omit" (with a note)
                               leaves the attachment out, the note printed in its place
+      --allow-unmatched-decisions
+                              Go on when an "omit" or "latest" row matches no attachment, and
+                              list the row on START HERE. Without this the run stops before
+                              writing any volume, since a typo would release the file
       --withheld-by NAME      Who withheld the earlier copies a "latest" decision covers,
                               as their notes say: "withheld at the direction of NAME"
                               (default: "withheld at the reviewer's direction")
@@ -146,7 +150,7 @@ main() {
             --triage) TRIAGE=1; PASS+=("$1"); shift ;;
             --separate)
                 die "--separate was removed: the one-PDF-per-message layout is gone. For attachments as separate files, use --triage." ;;
-            --no-bates|--no-dedup-messages|--no-dedup-attachments|--no-convert-attachments|--keep-natives|--no-expand-zips)
+            --no-bates|--no-dedup-messages|--no-dedup-attachments|--no-convert-attachments|--keep-natives|--no-expand-zips|--allow-unmatched-decisions)
                 PASS+=("$1"); shift ;;
             -o|--output) [ $# -ge 2 ] || die "$1 needs a directory argument"; OUTPUT=$2; shift 2 ;;
             -j|--jobs)

@@ -222,6 +222,8 @@ Content:
     --no-expand-zips          Leave zip attachments unexpanded (their contents are listed)
     --decisions FILE          The reviewers' decisions: a --triage run's attachment index
                               or a --survey run's CSV, with the decision column filled in
+    --allow-unmatched-decisions  Go on when an &quot;omit&quot; or &quot;latest&quot; row matches no attachment
+                              (default: stop before writing any volume)
     --withheld-by NAME        Who the notes say withheld the earlier copies of a report
                               (default: &quot;withheld at the reviewer's direction&quot;)
 
@@ -485,7 +487,8 @@ survey takes the same command line as the full run.</p>
 <p><code>--decisions FILE</code> takes the survey’s <code>Attachment survey.csv</code>, or a triage
 run’s attachment index (below), with its <code>decision</code> column filled in in
 Excel. A row added by hand may give only a <code>filename</code>, which matches any case
-and may be a pattern with <code>*</code> for a report whose name changes daily.</p>
+and may be a pattern with <code>*</code> for a report whose name changes daily. Square
+brackets are ordinary characters, so <code>Budget [final].xlsx</code> matches that name.</p>
 <ul>
 <li><strong>Blank or <code>produce</code></strong>: the attachment is produced. A <code>produce</code> row with a
 SHA-256 also exempts those exact bytes from the rules below.</li>
@@ -505,9 +508,20 @@ reviewers’ call.</li>
 files inside it, each with the same note. To produce one of them anyway, give
 it a <code>produce</code> row with its SHA-256. The same file attached to another message
 on its own is not affected.</p>
-<p>A decision the tool does not know, or an <code>omit</code> without a note, stops the run
-before it starts, naming the line. A row that matches nothing is warned
-about. The manifest records every rule and what it matched.</p>
+<p>A decision the tool does not know, an <code>omit</code> without a note, or a SHA-256 that
+is cut short stops the run before it starts, naming the line.</p>
+<p>An <code>omit</code> or <code>latest</code> row that matches no attachment stops a production run
+after the archive is read and before any volume is written. Usually the name
+has a typo, and the file it was meant for would otherwise be released in full.
+The message gives each row and, where there is one, the closest name. When one
+decisions file covers several archives and some rows belong to another one,
+add <code>--allow-unmatched-decisions</code>: the run goes on, and START HERE and the end
+of the run’s messages list the rows that matched nothing. A survey or triage
+run never stops for this. It lists the rows in the same places, and its CSV
+keeps them with the outcome “matched no attachment”, so a survey run with
+<code>--decisions</code> is a way to check a decisions file. A row that matches the wrong
+file cannot be detected: the message list shows what became of every
+attachment. The manifest records every rule and what it matched.</p>
 <h2 id="deciding-which-attachments-to-produce---triage">Deciding which attachments to produce (<code>--triage</code>)</h2>
 <p>When most attachments may not need producing at all, a triage run comes
 first. It converts nothing:</p>

@@ -252,17 +252,31 @@ def _render_messages(
 
 def _apply_decisions(entries, options: Options, stats: dict) -> dict[str, decisions.Withheld | decisions.Omitted]:
     """The reviewers' decisions (--decisions): which attachment bytes to withhold.
-    Records every rule and what it matched for the manifest, and warns about
-    a rule that matched nothing (a typo in a pattern would otherwise withhold
-    less than the reviewers asked for, silently)."""
+    Records every rule and what it matched for the manifest. An omit or latest
+    row that matched nothing stops a production run: with a typo in it, the
+    file it was meant for would be produced in full. A survey or triage run
+    releases nothing, so it goes on and reports the row, as a production run
+    does when told to go on."""
     if not options.decisions_file:
         return {}
     rules = decisions.load(options.decisions_file)
     outcome = decisions.apply(entries, rules)
     stats["decision_rules"] = rules
     stats["decision_outcome"] = outcome
-    for rule in outcome.unmatched(rules):
-        log.warning("decisions row %d (%s) matched no attachment", rule.line, rule.filename or rule.sha256)
+    unmatched = outcome.unmatched(rules)
+    stats["decisions_unmatched"] = decisions.describe_unmatched(entries, unmatched)
+    if not (options.survey or options.triage or options.allow_unmatched_decisions):
+        stopping = [r for r in unmatched if r.decision != "produce"]
+        if stopping:
+            one = len(stopping) == 1
+            lines = decisions.describe_unmatched(entries, stopping)
+            raise decisions.Unmatched(
+                f"{len(stopping):,} row{'' if one else 's'} of the decisions file matched no attachment, so what "
+                f"{'it was' if one else 'they were'} meant to leave out would have been produced. No volumes were written.\n"
+                + "".join(f"  {line}\n" for line in lines)
+                + f"Correct the file and run again. If this is expected (one decisions file for several archives, say), "
+                f"add {decisions.OVERRIDE}."
+            )
     stats["decisions"] = {
         "file_sha256": report.sha256_file(options.decisions_file),
         "rules": [
@@ -702,10 +716,10 @@ def build_volumes(extract_root: Path, output_dir: Path, options: Options, work: 
     stats["calendar_without_people"] = sum(1 for m in shown if not m.participants)
     containers = _expand_zips(entries, options) if options.expand_zips else {}
 
+    withheld = _apply_decisions(entries, options, stats)  # first: it can stop the run
+
     stage("Rendering message pages")
     message_pdfs = _render_messages(entries, work, jobs, options, stats)
-
-    withheld = _apply_decisions(entries, options, stats)
 
     stage("Listing attachments" if options.triage else "Converting attachments")
     converted = _convert_attachments(entries, options, work, withheld, stats)
@@ -928,6 +942,7 @@ def build_parser() -> argparse.ArgumentParser:
     content.add_argument("--no-dedup-attachments", dest="dedup_attachments", action="store_false", help="repeat identical attachments in full instead of cross-referencing")
     content.add_argument("--no-convert-attachments", dest="convert_attachments", action="store_false", help="placeholder pages instead of converted attachments")
     content.add_argument("--decisions", type=Path, metavar="FILE", help=f"the reviewers' decisions: a --survey run's '{survey.SURVEY_CSV_NAME}' or a --triage run's '{natives.INDEX_CSV_NAME}', with its decision column filled in ('latest' keeps only the most recent copy of a recurring report and withholds the rest, each with a note; 'omit', which needs a note, leaves the attachment out and prints the note in its place)")
+    content.add_argument(decisions.OVERRIDE, action="store_true", help="go on when an 'omit' or 'latest' row of the decisions file matches no attachment, and list the row on START HERE (default: stop before writing anything, since a typo would produce the file)")
     content.add_argument("--withheld-by", default="", metavar="NAME", help="who withheld the earlier copies a 'latest' decision covers, as their notes and the exceptions table name them: 'withheld at the direction of NAME' (default: 'withheld at the reviewer's direction')")
     content.add_argument("--keep-natives", action="store_true", help=f"also write original attachment files to '{natives.NATIVES_DIR_NAME}/'")
     content.add_argument("--no-expand-zips", dest="expand_zips", action="store_false", help="leave zip attachments unexpanded (a page listing their contents instead)")
@@ -960,6 +975,7 @@ def options_from_args(args: argparse.Namespace) -> Options:
         expand_zips=args.expand_zips,
         terms_file=args.terms,
         decisions_file=args.decisions,
+        allow_unmatched_decisions=args.allow_unmatched_decisions,
         withheld_by=" ".join(args.withheld_by.split()),
         patterns=[p.strip().lower() for p in args.patterns.split(",") if p.strip()],
         student_id_regex=args.student_id_regex,
@@ -1179,6 +1195,9 @@ def main(argv: list[str] | None = None) -> int:
     except extract.ExtractError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
+    except decisions.Unmatched as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
     except BrokenProcessPool:
         print(
             "error: a PDF render worker process died unexpectedly; "
@@ -1193,6 +1212,10 @@ def main(argv: list[str] | None = None) -> int:
         _print_triage_summary(stats)
     else:
         _print_volume_summary(stats)
+    if stats.get("decisions_unmatched"):
+        print(f"Decision rows that matched no attachment: {len(stats['decisions_unmatched']):,}")
+        for line in stats["decisions_unmatched"]:
+            print(f"  {line}")
     if stats.get("messages_missing"):
         print(f"Items not in the volumes: {stats['messages_missing']:,}")
     if not stats.get("archive_checked", True):

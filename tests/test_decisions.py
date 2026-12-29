@@ -513,3 +513,120 @@ def test_survey_counts_a_file_withheld_in_a_zip_but_produced_on_its_own(tmp_path
         rows = {r["sha256"]: r for r in csv.DictReader(fh)}
     assert set(rows) == {_sha(data), _sha(b"shared list")}
     assert int(rows[_sha(b"shared list")]["pages"]) >= 1
+
+
+# --- rows that match nothing, or too much -------------------------------------------
+
+
+def _rule(filename="", sha="", decision="omit", line=2):
+    return decisions.Rule(line, decision, filename, sha, "Privileged")
+
+
+@pytest.mark.parametrize(
+    ("wanted", "matches", "misses"),
+    [
+        ("Budget [final].xlsx", ["budget [FINAL].xlsx", "x.zip/Budget [final].xlsx"], ["Budget f.xlsx", "Budget [draft].xlsx"]),
+        ("Notes [HR]*.docx", ["Notes [HR] March.docx"], ["Notes H March.docx", "Notes R.docx"]),
+        ("[a-z]*", ["[a-z] list.txt"], ["memo.txt"]),
+        ("re\u0301sume\u0301.pdf", ["R\u00e9sum\u00e9.pdf"], ["resume.pdf"]),
+    ],
+)
+def test_a_filename_matches_as_it_reads(wanted, matches, misses):
+    rule = _rule(wanted)
+    assert all(rule.covers_name(n) for n in matches) and not any(rule.covers_name(n) for n in misses)
+
+
+def test_a_name_the_csv_had_to_quote_still_matches(tmp_path):
+    name = "-report.xlsx"
+    path = _csv(tmp_path / "d.csv", [{"filename": survey.excel_cell(name), "decision": "latest"}])
+    (rule,) = decisions.load(path)
+    assert rule.covers_name(name)
+
+
+@pytest.mark.parametrize("sha", ["abc123", "1.23E+63", "g" * 64, "a" * 63])
+def test_load_rejects_a_damaged_sha256(tmp_path, sha):
+    path = _csv(tmp_path / "d.csv", [{"filename": "a.xls", "sha256": sha, "decision": "omit", "note": "n"}])
+    with pytest.raises(ValueError, match="d.csv:2: the sha256 is not a whole SHA-256"):
+        decisions.load(path)
+
+
+def test_an_unmatched_row_says_what_it_may_have_meant():
+    entries = _entries((_day(0), [("Smith settlement memo.docx", b"a"), ("mail.zip/Budget.xlsx", b"b")]))
+    rules = [
+        _rule("Smith setlement memo.docx", line=2), _rule("budget.xlsx", "f" * 64, line=3),
+        _rule("Payroll*.xls", decision="latest", line=4), _rule("", "e" * 64, line=5),
+        _rule("nothing\x1b[2J like it.txt", line=6),
+    ]
+    outcome = decisions.apply(entries, rules)
+    assert decisions.describe_unmatched(entries, outcome.unmatched(rules)) == [
+        "row 2, omit: Smith setlement memo.docx (did you mean Smith settlement memo.docx?)",
+        "row 3, omit: budget.xlsx (a file with this name is attached, but its contents, and so its sha256, are different)",
+        "row 4, latest: Payroll*.xls",
+        f"row 5, omit: {'e' * 64}",
+        "row 6, omit: nothing [2J like it.txt",
+    ]
+
+
+def _typo_run(tmp_path, rows, **options):
+    inbox = tmp_path / "extract" / "Inbox"
+    if not inbox.exists():
+        inbox.mkdir(parents=True)
+        write_eml(make_message(subject="S", attachments=[("Settlement memo.txt", b"privileged words")]), inbox / "1.eml")
+    options = Options(
+        request_id="R", jobs=1, bates=BatesSpec(prefix="T-", start=1), decisions_file=_csv(tmp_path / "d.csv", rows), **options
+    )
+    out = tmp_path / "out"
+    return cli.build_volumes(tmp_path / "extract", out, options, tmp_path / "work"), out
+
+
+@pytest.mark.parametrize("decision", ["omit", "latest"])
+def test_a_typo_stops_a_production_run_before_anything_is_rendered(tmp_path, recorded_render, decision):
+    rows = [{"filename": "Setlement memo.txt", "decision": decision, "note": "Privileged"}]
+    with pytest.raises(decisions.Unmatched, match=r"(?s)1 row of .*did you mean Settlement memo.txt\?.*--allow-unmatched-decisions"):
+        _typo_run(tmp_path, rows)
+    assert recorded_render == [] and not list((tmp_path / "out").glob("*"))
+
+
+def test_a_run_told_to_go_on_lists_the_rows_on_start_here(tmp_path, recorded_render):
+    rows = [{"filename": "Setlement memo.txt", "decision": "omit", "note": "Privileged"}]
+    stats, out = _typo_run(tmp_path, rows, allow_unmatched_decisions=True)
+    guide = " ".join(next(h for h in recorded_render if "What this run found" in h).split())
+    assert "1 row of the decisions file matches no attachment, so it changed nothing." in guide
+    assert "row 2, omit: Setlement memo.txt (did you mean Settlement memo.txt?)" in guide
+    (rule,) = json.loads((out / "manifest.json").read_text())["decisions"]["rules"]
+    assert rule["attachments_matched"] == 0
+
+
+def test_an_unmatched_produce_row_does_not_stop_the_run(tmp_path, recorded_render):
+    stats, _ = _typo_run(tmp_path, [{"filename": "other.txt", "decision": "produce"}])
+    assert stats["decisions_unmatched"] == ["row 2, produce: other.txt"]
+
+
+@pytest.mark.parametrize("kind", ["survey", "triage"])
+def test_a_survey_or_triage_run_keeps_the_row_and_says_so(tmp_path, recorded_render, kind):
+    rows = [{"filename": "gone.txt", "sha256": "a" * 64, "decision": "omit", "note": "Privileged"}]
+    stats, _ = _typo_run(tmp_path, rows, **{kind: True})
+    assert any("matches no attachment" in " ".join(h.split()) for h in recorded_render)
+    path = Path(stats["survey_csv" if kind == "survey" else "index_csv"])
+    with path.open(encoding="utf-8-sig", newline="") as fh:
+        row = list(csv.DictReader(fh))[-1]
+    assert (row["filename"], row["sha256"], row["decision"], row["outcome"]) == ("gone.txt", "a" * 64, "omit", "matched no attachment")
+    (rule,) = decisions.load(path)  # and the file can go back as it is
+    assert rule.sha256 == "a" * 64
+
+
+def test_the_cli_reports_it_as_an_error_not_a_warning(tmp_path, monkeypatch, capsys):
+    pst = tmp_path / "a.pst"
+    pst.write_bytes(b"!BDN")
+
+    def extract_pst(path, work):
+        write_eml(make_message(attachments=[("Settlement memo.txt", b"x")]), (work / "Inbox").mkdir(parents=True) or work / "Inbox" / "1.eml")
+        return work
+
+    monkeypatch.setattr(cli.extract, "extract_pst", extract_pst)
+    bad = _csv(tmp_path / "d.csv", [{"filename": "Setlement memo.txt", "decision": "omit", "note": "Privileged"}])
+    assert cli.main([str(pst), str(tmp_path / "out"), "--jobs", "1", "--request-id", "R", "--decisions", str(bad)]) == 2
+    err = capsys.readouterr().err
+    # The wrapper hides lines that start with INFO or WARNING.
+    assert "error: 1 row of the decisions file matched no attachment" in err
+    assert not [line for line in err.splitlines() if line.startswith("WARNING")]

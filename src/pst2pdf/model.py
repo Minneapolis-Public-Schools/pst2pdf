@@ -320,6 +320,7 @@ class Options:
     expand_zips: bool = True  # zip attachments' files become attachments too
     terms_file: Path | None = None
     decisions_file: Path | None = None  # --decisions: the survey CSV with the reviewers' decision column filled in
+    allow_unmatched_decisions: bool = False  # go on when an omit or latest row matches no attachment
     withheld_by: str = ""  # --withheld-by: who a "latest" note says withheld a copy; "" = neutral wording
     search_report: SearchReport | None = None  # --search-report: the Purview query, on START HERE and in the manifest
     source: SourceFile | None = None  # the archive's name, size and hash, on START HERE and in the manifest

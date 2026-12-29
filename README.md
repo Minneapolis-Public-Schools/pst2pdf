@@ -179,6 +179,8 @@ Content:
     --no-expand-zips          Leave zip attachments unexpanded (their contents are listed)
     --decisions FILE          The reviewers' decisions: a --triage run's attachment index
                               or a --survey run's CSV, with the decision column filled in
+    --allow-unmatched-decisions  Go on when an "omit" or "latest" row matches no attachment
+                              (default: stop before writing any volume)
     --withheld-by NAME        Who the notes say withheld the earlier copies of a report
                               (default: "withheld at the reviewer's direction")
 
@@ -504,7 +506,8 @@ survey takes the same command line as the full run.
 `--decisions FILE` takes the survey’s `Attachment survey.csv`, or a triage
 run’s attachment index (below), with its `decision` column filled in in
 Excel. A row added by hand may give only a `filename`, which matches any case
-and may be a pattern with `*` for a report whose name changes daily.
+and may be a pattern with `*` for a report whose name changes daily. Square
+brackets are ordinary characters, so `Budget [final].xlsx` matches that name.
 
 * **Blank or `produce`**: the attachment is produced. A `produce` row with a
   SHA-256 also exempts those exact bytes from the rules below.
@@ -526,9 +529,21 @@ files inside it, each with the same note. To produce one of them anyway, give
 it a `produce` row with its SHA-256. The same file attached to another message
 on its own is not affected.
 
-A decision the tool does not know, or an `omit` without a note, stops the run
-before it starts, naming the line. A row that matches nothing is warned
-about. The manifest records every rule and what it matched.
+A decision the tool does not know, an `omit` without a note, or a SHA-256 that
+is cut short stops the run before it starts, naming the line.
+
+An `omit` or `latest` row that matches no attachment stops a production run
+after the archive is read and before any volume is written. Usually the name
+has a typo, and the file it was meant for would otherwise be released in full.
+The message gives each row and, where there is one, the closest name. When one
+decisions file covers several archives and some rows belong to another one,
+add `--allow-unmatched-decisions`: the run goes on, and START HERE and the end
+of the run’s messages list the rows that matched nothing. A survey or triage
+run never stops for this. It lists the rows in the same places, and its CSV
+keeps them with the outcome “matched no attachment”, so a survey run with
+`--decisions` is a way to check a decisions file. A row that matches the wrong
+file cannot be detected: the message list shows what became of every
+attachment. The manifest records every rule and what it matched.
 
 ## Deciding which attachments to produce (`--triage`)
 
