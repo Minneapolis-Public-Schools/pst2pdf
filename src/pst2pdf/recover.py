@@ -36,7 +36,7 @@ from pathlib import Path
 
 import compressed_rtf
 
-from . import calpeople
+from . import calpeople, pstfiles
 from .calpeople import _int, _person, _props, _string
 
 log = logging.getLogger(__name__)
@@ -297,6 +297,39 @@ def _body(item, props: dict) -> tuple[list[bytes], list[bytes]]:
     return [], [_file_part("Message body.rtf", rtf, "application/rtf")] if rtf else []
 
 
+_LINK = "the archive holds a link to it, not the file"
+
+
+def _attachment_name(props: dict) -> str:
+    return _string(props, 0x3707) or _string(props, 0x3704) or _string(props, 0x3001)
+
+
+def _stored_attachments(files: pstfiles.Attachments, handles: list) -> tuple[list[bytes], list[str]]:
+    """The attachments of an item of a class libpff does not know."""
+    from .parse import extension_for
+
+    parts: list[bytes] = []
+    problems: list[str] = []
+    for i, handle in enumerate(handles, start=1):
+        name = f"attachment {i}"
+        try:
+            props = files.read(handle)
+            name = _attachment_name(props) or name
+            method = _int(props, 0x3705)
+            if method in (2, 3, 4, 7):
+                raise OSError(_LINK)
+            if method != 1 or 0x3701 not in props:
+                raise ValueError
+            content = props[0x3701].data
+            content_type = _string(props, 0x370E)
+            if not Path(name).suffix:  # Teams names a picture by its ID alone
+                name += extension_for(content_type, content)
+            parts.append(_file_part(name, content, content_type, _string(props, 0x3712).strip("<>")))
+        except pstfiles.ERRORS as exc:
+            problems.append(f"attachment “{name}”: {_LINK if str(exc) == _LINK else 'it could not be read'}")
+    return parts, problems
+
+
 def _attachments(item, named: dict, depth: int) -> tuple[list[bytes], list[str]]:
     parts: list[bytes] = []
     problems: list[str] = []
@@ -309,7 +342,7 @@ def _attachments(item, named: dict, depth: int) -> tuple[list[bytes], list[str]]
         try:
             attachment = item.get_attachment(i)
             props = _props(attachment.get_record_set(0))
-            name = _string(props, 0x3707) or _string(props, 0x3704) or _string(props, 0x3001) or name
+            name = _attachment_name(props) or name
             method = _int(props, 0x3705)
             if method == 5:
                 if depth >= 10 or not attachment.number_of_sub_items:
@@ -318,7 +351,7 @@ def _attachments(item, named: dict, depth: int) -> tuple[list[bytes], list[str]]
                 parts.append(b"Content-Type: message/rfc822\r\n\r\n" + inner)
                 problems += more
             elif method in (2, 3, 4, 7):
-                raise OSError("the archive holds a link to it, not the file")
+                raise OSError(_LINK)
             else:
                 size = attachment.size
                 content = b""
@@ -335,9 +368,10 @@ def _attachments(item, named: dict, depth: int) -> tuple[list[bytes], list[str]]
     return parts, problems
 
 
-def build(item, named: dict, depth: int = 0) -> tuple[bytes, dict, list[str]]:
+def build(item, named: dict, depth: int = 0, stored: tuple[list[bytes], list[str]] | None = None) -> tuple[bytes, dict, list[str]]:
     """(the item as an .eml, what the message list says about it, what is
-    missing from it). ``about["empty"]`` when there is nothing to show."""
+    missing from it). ``about["empty"]`` when there is nothing to show.
+    *stored*: its attachments, when libpff gives no access to them."""
     props = _props(item.get_record_set(0))
     message_class = _string(props, 0x001A)
     label = _label(message_class)
@@ -353,7 +387,7 @@ def build(item, named: dict, depth: int = 0) -> tuple[bytes, dict, list[str]]:
     when = next((t for t in (_time(props, key) for key in (0x0039, 0x0E06, 0x3007)) if t), None)
     details = _details(label, message_class, props, named)
     bodies, extra = _body(item, props)
-    files, problems = _attachments(item, named, depth)
+    files, problems = stored or _attachments(item, named, depth)
 
     header = {"type": label, "details": details}
     lines = [f"{ITEM_HEADER}: {base64.b64encode(json.dumps(header).encode()).decode()}"] if depth == 0 else []
@@ -447,27 +481,38 @@ def _recover(pst_path: Path, tree: Path, written: set[int], attached: set[int], 
     root = roots[0] if len(roots) == 1 else tree
     archive = pypff.file()
     archive.open(str(pst_path))
+    source = open(pst_path, "rb")
     try:
         try:
             named = _named_props(archive)
         except (AttributeError, KeyError, OSError, TypeError, struct.error):
             named = {}
+        files = None
         for item, path in _items(archive, {n: parent for n, (parent, _) in nodes.items()}, missing | attached):
             nid = item.identifier
             row = {"id": nid, "folder": "/".join(path), "shown": False}
+            if nid not in missing:  # readpst wrote it, so it has a page
+                row |= {"shown": True, "problem": True}
             attachments = nodes[nid][1]
             try:
-                data, about, problems = build(item, named)
-                lost = attachments - max(getattr(item, "number_of_attachments", 0), 0)
+                stored = None
+                if attachments and not hasattr(item, "number_of_attachments"):
+                    try:
+                        files = files or pstfiles.Attachments(source)
+                        stored = _stored_attachments(files, files.of(nid))
+                    except pstfiles.ERRORS:
+                        pass  # counted below
+                data, about, problems = build(item, named, stored=stored)
+                read = attachments if stored else max(getattr(item, "number_of_attachments", 0), 0)
+                lost = attachments - read
                 if lost > 0:
                     problems.append(f"{lost} attachment{'' if lost == 1 else 's'} of this item could not be read")
             except Exception as exc:  # noqa: BLE001 - one odd item must not cost the others
                 say({**row, "type": OTHER_LABEL, "reason": f"it could not be read from the archive ({type(exc).__name__})"})
                 continue
             row |= {k: about[k] for k in ("type", "subject", "from", "date", "contact")}
-            if nid in attached:
-                say({**row, "contact": False, "reason": "something attached to this message could not be extracted"})
             if nid not in missing:
+                say({**row, "contact": False, "reason": "something attached to this message could not be extracted"})
                 continue
             if about["contact"]:
                 say({**row, "reason": "contacts are not converted"})
@@ -481,8 +526,9 @@ def _recover(pst_path: Path, tree: Path, written: set[int], attached: set[int], 
                 part.replace(part.with_suffix(".eml"))
                 say({**row, "shown": True})
                 for problem in problems:
-                    say({**row, "problem": True, "reason": problem})
+                    say({**row, "shown": True, "problem": True, "reason": problem})
     finally:
+        source.close()
         archive.close()
 
 
@@ -510,7 +556,8 @@ def report_path(tree: Path) -> Path:
 
 
 def load_report(tree: Path) -> dict:
-    """{"checked": bool, "not_shown": [row, …]}. A tree nothing was reported
+    """{"checked": bool, "not_shown": [row, …]}. A row with "problem" is about
+    an item that has its page but lacks something. A tree nothing was reported
     about (a test's, not a run's) counts as checked."""
     try:
         return json.loads(report_path(tree).read_text("utf-8"))

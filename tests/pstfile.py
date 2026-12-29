@@ -1,4 +1,4 @@
-"""Writes small .pst files (Unicode format, unencrypted) that both readpst and
+"""Writes small .pst files (Unicode format) that both readpst and
 libpff read, so tests can use the real tools on made-up mail."""
 
 from __future__ import annotations
@@ -8,9 +8,12 @@ import struct
 from datetime import datetime
 from pathlib import Path
 
+from pst2pdf.pstfiles import _DECODE
+
 INT, DOUBLE, BOOL, TEXT, TIME, BINARY = 0x03, 0x05, 0x0B, 0x1F, 0x40, 0x102
 STORE, ROOT, NAMES, TOP = 0x21, 0x122, 0x61, 0x8022
 WHEN = datetime(2026, 3, 2, 15, 0)
+_ENCODE = bytes(_DECODE.index(i) for i in range(256))
 TASK_SET = bytes.fromhex("0320060000000000c000000000000046")
 
 
@@ -66,7 +69,9 @@ def _attachment_table(nids: list[int]) -> bytes:
 
 
 class PstFile:
-    def __init__(self) -> None:
+    def __init__(self, encoded: bool = False) -> None:
+        """*encoded*: with every data block's bytes swapped, as Outlook and Purview write them."""
+        self._encoded = encoded
         self._blocks: list[tuple[int, bytes]] = []
         self._nodes: list[tuple[int, int, int, int]] = []
         self._next = 0x200004
@@ -81,8 +86,27 @@ class PstFile:
 
     def _block(self, data: bytes, internal: bool = False) -> int:
         bid = 4 * (len(self._blocks) + 1) | (2 if internal else 0)
+        if self._encoded and not internal:
+            data = data.translate(_ENCODE)
         self._blocks.append((bid, data))
         return bid
+
+    def _long(self, content: bytes) -> int:
+        """Content too large for one block: a block that lists the others."""
+        bids = [self._block(content[i : i + 8176]) for i in range(0, len(content), 8176)]
+        return self._block(struct.pack("<BBHI", 1, 1, len(bids), len(content)) + struct.pack(f"<{len(bids)}Q", *bids), internal=True)
+
+    def _attachment(self, name: str | None, content: bytes | None) -> tuple[int, int]:
+        """(its data block, its subnode block)."""
+        props = {0x3707: (TEXT, name)} if name else {}
+        if content is None:  # a link to a file kept elsewhere
+            return self._block(_properties({**props, 0x3705: (INT, 7)})), 0
+        props |= {0x3705: (INT, 1), 0x0E20: (INT, len(content)), 0x3701: (BINARY, content)}
+        if len(content) <= 3000:
+            return self._block(_properties(props)), 0
+        props[0x3701] = (BINARY, 0x801F)
+        below = struct.pack("<BBHI", 2, 0, 1, 0) + struct.pack("<QQQ", 0x801F, self._long(content), 0)
+        return self._block(_properties(props)), self._block(below, internal=True)
 
     def _node(self, nid: int, parent: int, props: dict, subnodes=()) -> None:
         sub = 0
@@ -97,7 +121,7 @@ class PstFile:
         return nid
 
     def item(self, folder: int, message_class: str | None, subject: str = "", files=(), to="Sam Roe", body="Body text", **extra) -> int:
-        """*files*: (name or None, content). *extra*: p1000=(type, value) sets property 0x1000."""
+        """*files*: (name or None, content, or None for a link). *extra*: p1000=(type, value) sets property 0x1000."""
         props = {0x0039: (TIME, filetime(WHEN)), 0x3007: (TIME, filetime(WHEN)), 0x0C1A: (TEXT, "Pat Doe"),
                  0x0042: (TEXT, "Pat Doe"), 0x0E07: (INT, 1), 0x0E04: (TEXT, to), 0x0037: (TEXT, subject), 0x1000: (TEXT, body)}
         if message_class is not None:
@@ -106,9 +130,7 @@ class PstFile:
         nids = [0x8025 + 0x20 * i for i in range(len(files))]
         subnodes = [(0x671, self._block(_attachment_table(nids)), 0)] if files else []
         for nid, (name, content) in zip(nids, files):
-            subnodes.append((nid, self._block(_properties({
-                **({0x3707: (TEXT, name)} if name else {}), 0x3705: (INT, 1), 0x0E20: (INT, len(content)), 0x3701: (BINARY, content),
-            })), 0))
+            subnodes.append((nid, *self._attachment(name, content)))
         nid, self._next = self._next, self._next + 0x20
         self._node(nid, folder, {k: v for k, v in props.items() if v is not None}, subnodes)
         return nid
@@ -144,6 +166,7 @@ class PstFile:
         nodes = tree(sorted((n[0], struct.pack("<QQQII", *n, 0)) for n in self._nodes), 0x81)
         header = bytearray(564)
         header[:4], header[8:10], header[14:16], header[512] = b"!BDN", b"SM", b"\1\1", 0x80
+        header[513] = self._encoded
         struct.pack_into("<HH", header, 10, 23, 19)
         struct.pack_into("<Q", header, 184, len(out))
         struct.pack_into("<QQQQ", header, 216, *nodes, *blocks)

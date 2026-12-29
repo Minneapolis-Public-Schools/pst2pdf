@@ -373,9 +373,10 @@ output/
   reason for any that was left out. Lawyers can start a log of withheld
   messages from a copy of it. It counts what was found in the archive, not
   what reached the volumes, so a message that could not be read or shown has a
-  row whose status begins `NOT IN THE VOLUMES`, and so does each contact. A
-  production run
-  writes it; `--triage` and `--survey` do not. With `--no-bates` it gives the
+  row whose status begins `NOT IN THE VOLUMES`, and so does each contact. When
+  a message is in the volumes but something attached to it is not, an extra row
+  says `In the volumes, but incomplete` and names what is missing. A production
+  run writes it; `--triage` and `--survey` do not. With `--no-bates` it gives the
   volume and the page of that PDF, but no page numbers.
 * **Tasks, sticky notes, journal entries, posts, Teams messages** and other
   items that are not ordinary email get pages like a message. The page says
@@ -385,9 +386,10 @@ output/
   was extracted with the archive’s own index, item by item, and recovers what
   is missing. Whatever cannot be recovered is in the message list and counted
   on START HERE. If the comparison is not possible (an Outlook .ost file can
-  use a format it cannot read), START HERE says so. For a type of item that
-  libpff does not know, Teams messages included, the text is recovered but
-  attachments are only counted. The hidden settings Outlook stores in a
+  use a format it cannot read), START HERE says so. Pictures and files stored
+  with a Teams message are recovered too. A file someone shared from OneDrive or
+  SharePoint is often only a link in the archive. The message list names each of
+  those, so you can ask for the file itself if it matters. The hidden settings Outlook stores in a
   mailbox are not items and are left out.
 * **The archive’s SHA-256**, with its file name and size, is on START HERE,
   in the manifest and at the end of the run’s messages. It is a fingerprint of
@@ -432,6 +434,10 @@ output/
   name goes through the same redaction pass as everything else. A message
   whose layout cannot be rendered is shown as plain text under its header, or
   as the header alone, with a notice. It never disappears from the volumes.
+* **One message cannot hold up a run.** Some newsletters place pictures beside
+  the text in a way that would add pages without end. Those are laid out with
+  the pictures above the text instead. Any other message that takes more than
+  five minutes is shown as plain text, with a notice.
 * **Everything wraps to the page.** Mail is laid out for a screen, and a
   wide table or a long link would run past the right margin, where the text
   is cut from view but can still be searched and copied. Message bodies and

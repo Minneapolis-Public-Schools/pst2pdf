@@ -64,7 +64,10 @@ released, you are welcome to be credited in its notes.
   calendar items, and the items readpst skips. Each job has a process of its
   own, stopped after 15 and 30 minutes. If one fails, the run goes on, and
   START HERE counts the calendar items without people and the items that could
-  not be read.
+  not be read. Files attached to an item libpff does not know, such as a Teams
+  message, are read by pst2pdf’s own code in the second of those processes.
+* Laying out a message or an attached web page is given up after five minutes,
+  except for attachments with `--jobs 1`.
 * LibreOffice runs headless with a fresh profile for every file, with macros
   disabled, and is stopped after 120 seconds. A spreadsheet takes up to three
   such runs, and a presentation or a Word document up to two. It can open the system’s own

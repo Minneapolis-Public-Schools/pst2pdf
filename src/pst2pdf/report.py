@@ -81,6 +81,7 @@ class RunStats:
     uncleaned: list[str] = field(default_factory=list)  # attachments whose pages may hold something unseen, described
     shortages: list[str] = field(default_factory=list)  # items the computer had too little memory or disk space for, described
     messages_missing: int = 0  # items that could not be read or shown; the message list has a row for each
+    messages_incomplete: int = 0  # items in the volumes without something attached to them, listed there too
     decisions_unmatched: list[str] = field(default_factory=list)  # --decisions: rows that matched no attachment, described
     decisions_undecided: list[str] = field(default_factory=list)  # survey and triage: rows with a note and no decision
     archive_checked: bool = True  # False: recover.py could not compare what was extracted with the archive's own index
@@ -899,6 +900,7 @@ def _counts(stats: RunStats, plan: Plan | None, options: Options) -> dict[str, A
         "shortages": list(stats.shortages or []),
         "uncleaned": list(stats.uncleaned or []),
         "messages_missing": stats.messages_missing,
+        "messages_incomplete": stats.messages_incomplete,
         "archive_checked": stats.archive_checked,
         "decisions_unmatched": list(stats.decisions_unmatched or []),
         "decisions_undecided": list(stats.decisions_undecided or []),

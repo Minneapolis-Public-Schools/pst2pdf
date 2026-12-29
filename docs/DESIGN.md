@@ -339,7 +339,12 @@ Letter size, the same font as messages, `font-variant-ligatures: none`,
 * `recover(pst, tree, seen)` runs `python -m pst2pdf.recover`, which prints one
   JSON line per item, and never raises. It adds `item-<node ID>.eml` files to
   the tree and writes `{"checked", "not_shown"}` beside it, which
-  `load_report(tree)` returns to `cli.parse_tree`.
+  `load_report(tree)` returns to `cli.parse_tree`. A row with `problem` is
+  about an item that has its page but lacks something: `cli` counts those
+  items in `messages_incomplete`, never in `messages_missing`.
+* `pstfiles.Attachments(fh)` reads the attachments of an item of a class
+  libpff does not know: `of(node ID)` gives handles, `read(handle)` the
+  properties. Anything damaged raises one of `pstfiles.ERRORS`.
 * `MessageModel.item_type` and `details` come from these files only. They are
   shown in the page header and count in `organize.dedup_key`.
 
@@ -626,6 +631,11 @@ are the deliberate departures, recorded so the contract stays honest.
   header-only page if that fails too. `RunStats.render_fallbacks` counts both,
   and header-only messages are listed as `render_failures` in the exceptions
   table and manifest. A message never vanishes from the volumes.
+* **Endless layout**: `render.render_pdf` patches WeasyPrint’s `make_page` to
+  raise `EndlessLayout` when pages keep starting from the same place, then lays
+  the document out again with floats off. It does the same when boxes lie
+  outside the page, and keeps whichever layout leaves fewer there. `render.render_limited`, which the
+  worker pools run, also gives up after `TIME_LIMIT` seconds.
 * **Off-page check**: `render.render_pdf` returns `Rendered(blocked, offpage)`,
   where `offpage` counts text and image boxes of the layout that lie outside
   their page. A message page with any is replaced by the plain-text fallback,

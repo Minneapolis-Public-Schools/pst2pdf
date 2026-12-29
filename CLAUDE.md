@@ -116,9 +116,12 @@ communicating only through the dataclasses in `model.py`:
    the log says. What cannot be written goes in `<tree>-items.json`, then the
    message list. A log that disagrees with the files written, or an index
    that cannot be read, sets `archive_checked` false and START HERE says so.
-   pypff gives an item of a class it does not know no body or attachment
-   methods, so its body is read from its properties and its attachments are
-   only counted. `X-Pst2pdf-Item` is believed only in files with that name.
+   pypff gives an item of a class it does not know (every Teams message) no
+   body or attachment methods, so its body is read from its properties and
+   its attachments by **pstfiles.py**, from the .pst’s own structures. They were
+   only counted before, and 112 files of one export were left out. A report row
+   with `problem` means the item has its page but lacks something. Such rows
+   once said NOT IN THE VOLUMES, and 57 messages were taken for lost. `X-Pst2pdf-Item` is believed only in files with that name.
 2. **parse.py / calendar.py** — `.eml` and `.ics` into `MessageModel`. Parse
    also applies the body hygiene: hrefs become visible text, alt/title
    attributes and script/style/iframe/form elements are removed, so nothing
@@ -173,9 +176,17 @@ communicating only through the dataclasses in `model.py`:
    and Bates numbers as emoji. Message rendering runs in a `ProcessPoolExecutor`
    as before. `render_pdf` patches WeasyPrint’s min-content measurement so
    `overflow-wrap: anywhere` counts for every text box (on 70 only a box at a
-   line start could break, so tables grew past the page), and measures 200
+   line start could break, so tables grew past the page), and measures 16
    characters at a time, since measuring all the text left for every
-   character made a long run in a table cell seem to hang. It then counts text
+   character made a long run in a table cell seem to hang. It also patches
+   `make_page`: WeasyPrint 70 breaks a float with `clear` again on every page
+   when the one before it crosses a page end, adding pages for ever, so when
+   pages keep starting from the same place it raises and the message is laid
+   out again without floats. The same bug can put a float far below the page,
+   so a page with anything outside it is tried without floats too, before the
+   text fallback. `render_limited` (300 s, SIGALRM, main thread
+   only) is the last resort. A “hang” on the last message is this stage: the
+   counter stops while one worker is still busy. It then counts text
    and image boxes outside the page: a message page with any is re-rendered
    as plain text (`offpage_fallbacks`), any other page is logged and counted
    (`offpage_text`, should be 0). Text outside the page can still come from
@@ -478,6 +489,7 @@ pst2pdf/
 │   ├── model.py          # shared dataclasses and Options
 │   ├── extract.py  parse.py  calendar.py  organize.py
 │   ├── calpeople.py      # organizers and attendees, which readpst leaves out of .ics files
+│   ├── pstfiles.py       # files attached to Teams messages and other items libpff does not know
 │   ├── recover.py        # items readpst skips: tasks, notes, posts, folders outside the mailbox tree
 │   ├── render.py  templates/
 │   ├── confine.py        # keeps LibreOffice to its own files (Landlock)

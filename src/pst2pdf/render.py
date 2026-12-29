@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import logging
 import re
+import signal
+import threading
 from dataclasses import dataclass
 from html import escape
 from html.parser import HTMLParser
@@ -268,7 +270,7 @@ def _make_offline_fetcher():
 
 # Characters handed to WeasyPrint per min-content line. Such a line is one
 # character (or cluster) wide, so this is ample; see below.
-_MIN_CONTENT_SLICE = 200
+_MIN_CONTENT_SLICE = 16
 
 
 def _min_content_breaks_anywhere() -> None:
@@ -291,8 +293,11 @@ def _min_content_breaks_anywhere() -> None:
     WeasyPrint lays out all the text that is left to find each of those
     one-character lines, which is quadratic: a run of 5,000 characters without
     a space in a table cell took 50 seconds, and each doubling takes four
-    times as long, so a message could seem to hang. Only the first ``_MIN_CONTENT_SLICE`` characters are measured, and
-    the whole text only when no line ends inside them.
+    times as long, so a message could seem to hang. Only the first
+    ``_MIN_CONTENT_SLICE`` characters are measured, and the whole text only
+    when no line ends inside them (an emoji can be longer). Pango's time grows
+    with the slice: at 200 a newsletter of 200 nested tables took 34 seconds,
+    at 16 it takes 8, for the same page content.
     """
     try:
         from weasyprint.layout import preferred
@@ -319,6 +324,55 @@ def _min_content_breaks_anywhere() -> None:
 
     split_first_line._pst2pdf = True
     preferred.split_first_line = split_first_line
+
+
+class EndlessLayout(RuntimeError):
+    """WeasyPrint would add pages for ever."""
+
+
+# A user stylesheet, so it wins over !important in the message itself.
+_NO_FLOATS = "* { float: none !important }"
+
+# Pages in a row that start from the same place before layout is given up.
+_SAME_PAGES = 3
+
+
+def _stop_endless_layout() -> None:
+    """Make WeasyPrint raise :class:`EndlessLayout` instead of adding pages
+    without end.
+
+    WeasyPrint (checked on 70) moves a float with ``clear`` to the next page
+    when the float before it breaks across the page, and can then break both
+    again on every page that follows: neither it nor the text behind it ever advances,
+    and the run seemed to hang on its last message. A page is laid out from
+    the place in the text it starts at and what is left of broken floats, so
+    when both are the same as for the page before, several times running, every
+    later page is the same too. Footnotes carried over are progress of another
+    kind. If a future WeasyPrint moves the function, this does nothing, and
+    :func:`render_limited` still ends the layout.
+    """
+    try:
+        from weasyprint.layout import page as page_layout
+
+        original = page_layout.make_page
+    except (ImportError, AttributeError):  # pragma: no cover - other WeasyPrint layouts
+        log.debug("WeasyPrint endless-layout patch not applied")
+        return
+    if getattr(original, "_pst2pdf", False):
+        return
+
+    def make_page(context, root_box, page_type, resume_at, page_number, page_state):
+        broken = [(id(box.element), box.element_tag, skip) for box, _, _, skip in context.broken_out_of_flow.values()]
+        start = (resume_at, broken, len(context.reported_footnotes))
+        last_number, last_start, same = getattr(context, "_pst2pdf_start", (0, None, 0))
+        same = same + 1 if page_number == last_number + 1 and start == last_start else 0
+        if same >= _SAME_PAGES:
+            raise EndlessLayout(f"page {page_number} starts where the {same} before it did")
+        context._pst2pdf_start = (page_number, start, same)
+        return original(context, root_box, page_type, resume_at, page_number, page_state)
+
+    make_page._pst2pdf = True
+    page_layout.make_page = make_page
 
 
 # Layout rounding leaves text a fraction of a pixel past a margin; the check is
@@ -378,14 +432,65 @@ def render_pdf(html: str, out_path: Path) -> Rendered:
     """
     # WeasyPrint is imported lazily: it needs Pango/Cairo system libraries,
     # which are guaranteed in the Docker image but not on a dev host.
-    from weasyprint import HTML
+    from weasyprint import CSS, HTML
 
     _min_content_breaks_anywhere()
+    _stop_endless_layout()
     fetcher, blocked = _make_offline_fetcher()
-    document = HTML(string=html, url_fetcher=fetcher).render()
-    offpage = offpage_boxes(document)
+    try:
+        document = HTML(string=html, url_fetcher=fetcher).render()
+        offpage = offpage_boxes(document)
+        problem = f"{offpage} boxes outside the page" if offpage else ""
+    except EndlessLayout as exc:
+        document, offpage, problem = None, 0, str(exc)
+    if problem:
+        # A float moved to "the next page" can also end up far below this one.
+        # Pictures and boxes that stood beside the text now stand above it.
+        # Everything else about the page stays, unlike in the text fallback.
+        refused, blocked[0] = blocked[0], 0
+        plain = HTML(string=html, url_fetcher=fetcher).render(stylesheets=[CSS(string=_NO_FLOATS)])
+        left = offpage_boxes(plain)
+        if document is None or left < offpage:
+            log.info("%s: %s; laid out without floats", Path(out_path).name, problem)
+            document, offpage = plain, left
+        else:
+            blocked[0] = refused
     document.write_pdf(str(out_path))
     return Rendered(blocked[0], offpage)
+
+
+# Seconds for one message or attachment. The slowest seen takes under ten, and
+# a slow computer working on many at once must not lose a page's formatting.
+TIME_LIMIT = 300
+
+
+class _TimeUp(BaseException):
+    """Not an Exception, so nothing in a library takes it for its own error."""
+
+
+def render_limited(html: str, out_path: Path) -> Rendered:
+    """:func:`render_pdf`, given up with a RuntimeError after ``TIME_LIMIT``
+    seconds, so that one message can never hold up a run for good.
+
+    The limit is an alarm signal, which only the main thread of a process can
+    receive. Every worker process renders there. Attachments with ``--jobs 1``
+    do not, and have no limit.
+    """
+    if threading.current_thread() is not threading.main_thread():
+        return render_pdf(html, out_path)
+
+    def stop(signum, frame):
+        raise _TimeUp
+
+    previous = signal.signal(signal.SIGALRM, stop)
+    signal.setitimer(signal.ITIMER_REAL, TIME_LIMIT)
+    try:
+        return render_pdf(html, out_path)
+    except _TimeUp:
+        raise RuntimeError(f"laying out the page took over {TIME_LIMIT} seconds") from None
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
 
 
 def note_offpage(result: Rendered, what: str) -> None:

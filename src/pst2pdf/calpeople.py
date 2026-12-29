@@ -103,7 +103,7 @@ class _Index:
             yield nid & 0xFFFFFFFF, data, sub, parent
 
     def subnodes(self, bid: int, below: int = 2):
-        """(node ID, data block ID) of everything kept under one item."""
+        """(node ID, data block ID, subnode block ID) of everything kept under one item."""
         if not bid & ~1 or bid & ~1 not in self._at:
             return
         data = self._read(*self._at[bid & ~1])
@@ -116,7 +116,7 @@ class _Index:
             if level:
                 yield from self.subnodes(entry[1], level)
             else:
-                yield entry[0] & 0xFFFFFFFF, entry[1]
+                yield entry[0] & 0xFFFFFFFF, entry[1], entry[2]
 
 
 def message_nodes(fh) -> dict[int, tuple[int, int]]:
@@ -129,7 +129,7 @@ def message_nodes(fh) -> dict[int, tuple[int, int]]:
         if nid & 0x1F != _NORMAL_MESSAGE:
             continue
         try:
-            attached = sum(1 for sub, _ in index.subnodes(sub_bid) if sub & 0x1F == _ATTACHMENT)
+            attached = sum(1 for sub, _, _ in index.subnodes(sub_bid) if sub & 0x1F == _ATTACHMENT)
         except (_Unsupported, struct.error):
             attached = 0
         out[nid] = (parent, attached)
@@ -145,7 +145,7 @@ def _block_owners(fh) -> dict[int, set[int]]:
             continue
         owned = [data_bid]
         try:
-            owned.extend(bid for _, bid in index.subnodes(sub_bid))
+            owned.extend(bid for _, bid, _ in index.subnodes(sub_bid))
         except (_Unsupported, struct.error):
             log.debug("item %#x: subnodes could not be read", nid)
         for bid in owned:
