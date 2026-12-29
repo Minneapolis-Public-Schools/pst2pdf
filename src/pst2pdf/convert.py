@@ -39,7 +39,7 @@ from email.utils import parsedate_to_datetime
 from html import escape
 from pathlib import Path
 
-from . import confine, pdfclean, spreadsheet, textpdf
+from . import confine, pdfclean, presentation, spreadsheet, textpdf
 from .model import Attachment, ConvertedAttachment, MessageModel, Options
 
 try:  # POSIX only, and imported here so the fork hook never has to (see below)
@@ -703,7 +703,8 @@ class Converter:
         prepared = None
         if ext in spreadsheet.EXTS:
             src, prepared = self._prepare_workbook(att, src, tmp)
-        produced = self._soffice(src, "pdf", tmp)
+        deck = ext in presentation.EXTS
+        produced = self._soffice(src, "pdf", tmp, presentation.PDF_FILTER if deck else "pdf")
         # Office exports carry link annotations (and can carry attached files);
         # the same pass-through hygiene as for PDF attachments applies.
         clean = tmp / "clean.pdf"
@@ -720,7 +721,22 @@ class Converter:
                     note = spreadsheet.UNCHECKED
             if note:
                 clean = self._add_pages(clean, note, tmp)
+        elif deck:
+            slides = self._read_deck(att, src, tmp)
+            note = presentation.UNCHECKED if slides is None else presentation.supplement(slides, pdf_page_count(clean))
+            if note:
+                clean = self._add_pages(clean, note, tmp)
         return clean, method
+
+    def _read_deck(self, att: Attachment, src: Path, tmp: Path) -> list[presentation.Slide] | None:
+        """The notes, comments and hidden slides, or None when they cannot be read."""
+        try:
+            if src.suffix[1:] not in presentation.NATIVE_EXTS:
+                src = self._soffice(src, "pptx", tmp)
+            return self._layout(presentation.read, src.read_bytes())
+        except _Placeholder as exc:
+            log.info("%s: could not read the notes: %s", att.filename, exc)
+            return None
 
     def _prepare_workbook(self, att: Attachment, src: Path, tmp: Path) -> tuple[Path, spreadsheet.Prepared | None]:
         """The workbook with everything in it made to print, and what its
@@ -760,10 +776,11 @@ class Converter:
         writer.write(str(out))
         return out
 
-    def _soffice(self, src: Path, to: str, tmp: Path) -> Path:
-        """Convert *src* to the format *to* with LibreOffice."""
+    def _soffice(self, src: Path, to: str, tmp: Path, export: str = "") -> Path:
+        """Convert *src* to the format *to* with LibreOffice. *export* names the
+        export filter and its options."""
         out_dir = Path(tempfile.mkdtemp(prefix="out-", dir=tmp))
-        cmd = self._soffice_command(src, out_dir, tmp / "profile", to)
+        cmd = self._soffice_command(src, out_dir, tmp / "profile", export or to)
         if self._confine:
             cmd = confine.command(tmp.resolve(), cmd)
         env = {

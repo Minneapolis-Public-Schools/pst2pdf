@@ -423,6 +423,12 @@ output/
   tall for a page, is listed on a page added at the end. If a spreadsheet
   cannot be checked, the added page says so. A large hidden sheet can add many
   pages: `--survey` gives the count beforehand.
+* **Presentations include what a slide show hides.** Hidden slides print in
+  their place, and a page added at the end says which they are. The same page
+  holds the speaker notes and comments, slide by slide, with the name of each
+  comment’s author. Notes are printed as text only, and the page says when
+  they also hold a picture. If a presentation cannot be checked, the added
+  page says so.
 * **Deleted mail.** Messages in the archive’s Deleted Items folder, and in
   folders under it, are included like any others. The index names the folder
   each message came from.

@@ -67,7 +67,7 @@ released, you are welcome to be credited in its notes.
   not be read.
 * LibreOffice runs headless with a fresh profile for every file, with macros
   disabled, and is stopped after 120 seconds. A spreadsheet takes up to three
-  such runs. It can open the system’s own
+  such runs, and a presentation up to two. It can open the system’s own
   files and the folder of the attachment it is converting, and nothing else,
   so a document that names another file (another message’s page, say) gets
   nothing. The Linux kernel enforces this (Landlock, in 5.13 and later). On a

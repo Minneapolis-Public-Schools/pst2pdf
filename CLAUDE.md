@@ -215,6 +215,11 @@ communicating only through the dataclasses in `model.py`:
    used by the tests. `spreadsheet.review` compares the pages with every cell
    and lists what does not show on an added page. A workbook `prepare` cannot
    read gets a page saying it was not checked.
+   Decks (**presentation.py**): LibreOffice exports hidden slides only when
+   asked (`PDF_FILTER`) and never speaker notes or comments, so their text is
+   read from the .pptx (.ppt and .odp are first saved as one, for reading only)
+   and goes on an added page. Exporting LibreOffice’s own notes pages would
+   double every deck.
    Every PDF that comes out of LibreOffice or in as an attachment then goes
    through **pdfclean.py**, which removes what a page carries and does not
    show (replacement text, undrawn objects, unknown keys, photo metadata) and,
@@ -452,10 +457,11 @@ pst2pdf/
 │   ├── decisions.py      # --decisions: the reviewers’ per-attachment decisions (latest, omit)
 │   ├── searchreport.py   # --search-report: the Purview query from the export’s Summary CSV
 │   ├── spreadsheet.py    # workbooks: shows hidden content, no cut-off text, checks the pages against the cells
+│   ├── presentation.py   # slide decks: speaker notes, comments, hidden slides
 │   ├── textpdf.py        # plain text and delimited tables straight to PDF (reportlab)
 │   ├── embeddedcmap.py   # pdfminer reads embedded-CMap fonts (for premark)
 │   └── natives.py        # original attachment files: --triage IDs, files and index; --keep-natives
-└── tests/                # pytest; conftest.py builds .eml/.ics fixtures in-process, pstfile.py whole .pst files
+└── tests/                # pytest; conftest.py builds .eml/.ics fixtures in-process, pstfile.py whole .pst files, deckfile.py .pptx files
 ```
 
 PDF rendering refuses all non-`data:` resource fetches (a custom WeasyPrint

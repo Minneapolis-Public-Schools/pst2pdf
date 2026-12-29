@@ -527,6 +527,13 @@ are the deliberate departures, recorded so the contract stays honest.
   page: cells not found in full, white text on no fill, and hidden rows and
   columns too many to name in the header. None from `prepare`, or an error in
   `review`, adds the page that says the workbook was not checked.
+* **`presentation.read(content) -> list[Slide] | None`** reads a .pptx: each
+  slide’s number, whether it is hidden, its notes and its comments (both kinds
+  of comment part, replies included). The converter prints hidden slides
+  through `PDF_FILTER`, so slide and page numbers agree.
+  `supplement(slides, pages)` is the text of the added page, which also says
+  when the number of pages differs from the number of slides. None from `read`
+  adds the page that says the deck was not checked.
 * **`pdfclean.clean(writer, crop_images=False)`** runs at the end of
   `sanitize_pdf`. It reads each content stream with its own tokenizer and
   changes only the bytes it has to, so pages render as before. `BDC` and `DP`
