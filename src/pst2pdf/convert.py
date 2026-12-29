@@ -31,7 +31,6 @@ import subprocess
 import sys
 import tempfile
 import threading
-import warnings
 import zipfile
 from collections.abc import Callable, Iterable
 from concurrent.futures import Future, ProcessPoolExecutor, ThreadPoolExecutor
@@ -40,7 +39,7 @@ from email.utils import parsedate_to_datetime
 from html import escape
 from pathlib import Path
 
-from . import confine, pdfclean, textpdf
+from . import confine, pdfclean, spreadsheet, textpdf
 from .model import Attachment, ConvertedAttachment, MessageModel, Options
 
 try:  # POSIX only, and imported here so the fork hook never has to (see below)
@@ -55,7 +54,6 @@ __all__ = [
     "detect",
     "sanitize_pdf",
     "pdf_page_count",
-    "prepare_spreadsheet",
     "SANITIZE_EXCLUDED_KEYS",
     "PAGE_ALLOWED_KEYS",
 ]
@@ -699,20 +697,73 @@ class Converter:
     def _via_soffice(self, att: Attachment, ext: str, tmp: Path, method: str) -> tuple[Path, str]:
         if not self.soffice:
             raise _Placeholder("LibreOffice not available")
-        content = att.content
-        if ext in _FIT_SPREADSHEET_EXTS:
-            fitted = prepare_spreadsheet(content, att.filename)
-            if fitted is not None:
-                content, ext = fitted, "xlsx"
-            else:
-                log.info("%s: could not pre-process the workbook, converting it as is", att.filename)
+        _write_profile(tmp / "profile")
         src = tmp / f"input.{ext}"
-        src.write_bytes(content)
-        profile = tmp / "profile"
-        _write_profile(profile)
-        out_dir = tmp / "out"
-        out_dir.mkdir()
-        cmd = self._soffice_command(src, out_dir, profile)
+        src.write_bytes(att.content)
+        prepared = None
+        if ext in spreadsheet.EXTS:
+            src, prepared = self._prepare_workbook(att, src, tmp)
+        produced = self._soffice(src, "pdf", tmp)
+        # Office exports carry link annotations (and can carry attached files);
+        # the same pass-through hygiene as for PDF attachments applies.
+        clean = tmp / "clean.pdf"
+        sanitize_pdf(produced.read_bytes(), clean, crop_images=True)
+        if ext in spreadsheet.EXTS:
+            if prepared is None:
+                log.info("%s: could not prepare the workbook, converting it as is", att.filename)
+                note = spreadsheet.UNCHECKED
+            else:
+                try:
+                    note = self._layout(spreadsheet.review, clean, prepared.cells, prepared.notes)
+                except Exception as exc:  # noqa: BLE001 - the pages are fine, only unchecked
+                    log.warning("%s: could not compare the pages with the workbook: %s: %s", att.filename, type(exc).__name__, exc)
+                    note = spreadsheet.UNCHECKED
+            if note:
+                clean = self._add_pages(clean, note, tmp)
+        return clean, method
+
+    def _prepare_workbook(self, att: Attachment, src: Path, tmp: Path) -> tuple[Path, spreadsheet.Prepared | None]:
+        """The workbook with everything in it made to print, and what its
+        pages must show; or *src* as it is and None."""
+        ready = src
+        try:
+            if src.suffix[1:] not in spreadsheet.NATIVE_EXTS:
+                ready = self._soffice(src, "xlsx", tmp)
+            prepared = self._layout(spreadsheet.prepare, ready.read_bytes(), Path(att.filename or "").name)
+            if prepared is None:
+                return src, None
+            ready = tmp / "prepared" / "input.xlsx"
+            ready.parent.mkdir()
+            ready.write_bytes(prepared.content)
+            # LibreOffice fits rows to their text when it opens its own
+            # format, and never when it opens an .xlsx.
+            ready = self._soffice(ready, "ods", tmp)
+            ready.write_bytes(self._layout(spreadsheet.fit_rows, ready.read_bytes()))
+        except _Placeholder as exc:
+            log.info("%s: %s", att.filename, exc)
+            return src, None
+        prepared.content = b""
+        return ready, prepared
+
+    def _add_pages(self, pdf: Path, text: str, tmp: Path) -> Path:
+        from pypdf import PdfWriter
+
+        extra = tmp / "extra.pdf"
+        text = textpdf.normalize(text)
+        if textpdf.covers(text):
+            self._layout(textpdf.render_text_pdf, text, extra)
+        else:
+            self._weasyprint(_wrap_html(f"<pre>{escape(text)}</pre>"), extra)
+        writer = PdfWriter(clone_from=str(pdf))
+        writer.append(str(extra), import_outline=False)
+        out = tmp / "with-extra.pdf"
+        writer.write(str(out))
+        return out
+
+    def _soffice(self, src: Path, to: str, tmp: Path) -> Path:
+        """Convert *src* to the format *to* with LibreOffice."""
+        out_dir = Path(tempfile.mkdtemp(prefix="out-", dir=tmp))
+        cmd = self._soffice_command(src, out_dir, tmp / "profile", to)
         if self._confine:
             cmd = confine.command(tmp.resolve(), cmd)
         env = {
@@ -727,17 +778,13 @@ class Converter:
         if result is None:
             raise _Placeholder(f"conversion timed out after {self.options.attachment_timeout} s")
         code, stderr = result
-        produced = out_dir / "input.pdf"
+        produced = out_dir / f"input.{to}"
         if code != 0 or not produced.is_file():
             tail = stderr.strip().splitlines()[-1] if stderr.strip() else f"exit status {code}"
             raise _Placeholder(f"LibreOffice could not convert this file ({tail[:160]})")
-        # Office exports carry link annotations (and can carry attached files);
-        # the same pass-through hygiene as for PDF attachments applies.
-        clean = tmp / "clean.pdf"
-        sanitize_pdf(produced.read_bytes(), clean, crop_images=True)
-        return clean, method
+        return produced
 
-    def _soffice_command(self, src: Path, out_dir: Path, profile: Path) -> list[str]:
+    def _soffice_command(self, src: Path, out_dir: Path, profile: Path, to: str = "pdf") -> list[str]:
         return [
             self.soffice,
             "--headless",
@@ -748,7 +795,7 @@ class Converter:
             "--nodefault",
             f"-env:UserInstallation={profile.resolve().as_uri()}",
             "--convert-to",
-            "pdf",
+            to,
             "--outdir",
             str(out_dir),
             str(src),
@@ -943,81 +990,6 @@ class Converter:
 
 def _mb(num: int) -> str:
     return f"{num / (1024 * 1024):.1f}".rstrip("0").rstrip(".")
-
-
-#: Workbook formats openpyxl can rewrite before LibreOffice sees them. Legacy
-#: ``.xls`` is binary and is left alone.
-_FIT_SPREADSHEET_EXTS = frozenset({"xlsx", "xlsm"})
-#: ``warnings.catch_warnings`` swaps process-global state and attachments
-#: convert on a thread pool, so only one pre-pass may hold it at a time.
-#: openpyxl is pure Python and keeps the GIL throughout, so serializing the
-#: rewrite costs next to nothing.
-_SPREADSHEET_WARNING_LOCK = threading.Lock()
-#: A sheet wider than this many used columns is printed landscape.
-SPREADSHEET_LANDSCAPE_COLUMNS = 8
-_PAPER_LETTER = 1  # ECMA-376 paperSize code
-
-
-def prepare_spreadsheet(content: bytes, name: str = "") -> bytes | None:
-    """Rewrite an ``.xlsx``/``.xlsm`` so LibreOffice prints it readably.
-
-    LibreOffice honours whatever page setup the workbook stores, which for a
-    file nobody ever printed means one column-strip per page, rows cut off
-    at stored heights, and thousands of pages for a modest sheet. Every
-    worksheet is set to fit its width to one Letter page (as many pages tall
-    as it takes), landscape when it is wider than
-    :data:`SPREADSHEET_LANDSCAPE_COLUMNS` columns, with stored custom row
-    heights cleared so wrapped cells grow to show their text. Returns the
-    rewritten workbook (always ``.xlsx``; VBA is not carried over), or None
-    when openpyxl cannot read or write the file, in which case the caller
-    converts the original bytes.
-
-    openpyxl warns on stderr about workbook parts it cannot round-trip (an
-    unparsable printed header/footer, the data-validation extension). Those
-    warnings are captured and logged against *name* at debug level instead,
-    so they stay out of the wrapper's progress output, and so a run reports
-    one line per affected workbook rather than Python's one line per
-    warning site per process.
-    """
-    try:
-        from openpyxl import load_workbook
-        from openpyxl.worksheet.properties import PageSetupProperties
-    except ImportError:  # pragma: no cover - openpyxl is a declared dependency
-        return None
-    label = name or "workbook"
-    try:
-        with _SPREADSHEET_WARNING_LOCK, warnings.catch_warnings(record=True) as caught:
-            # "always", so a second workbook with the same defect is reported
-            # too: the default filter shows each warning site once per process.
-            warnings.simplefilter("always")
-            wb = load_workbook(io.BytesIO(content))
-            for ws in wb.worksheets:
-                setup = ws.page_setup
-                setup.fitToWidth = 1
-                setup.fitToHeight = 0
-                setup.paperSize = _PAPER_LETTER
-                if ws.max_column > SPREADSHEET_LANDSCAPE_COLUMNS:
-                    setup.orientation = "landscape"
-                props = ws.sheet_properties
-                if props.pageSetUpPr is None:
-                    props.pageSetUpPr = PageSetupProperties(fitToPage=True)
-                else:
-                    props.pageSetUpPr.fitToPage = True
-                for dim in ws.row_dimensions.values():
-                    if dim.customHeight:
-                        dim.height = None
-            out = io.BytesIO()
-            wb.save(out)
-        for entry in caught:
-            log.debug(
-                "%s: openpyxl dropped part of the workbook: %s",
-                label,
-                " ".join(str(entry.message).split()),
-            )
-        return out.getvalue()
-    except Exception as exc:  # noqa: BLE001 - any failure means "convert the original"
-        log.debug("%s: spreadsheet pre-processing skipped: %s: %s", label, type(exc).__name__, exc)
-        return None
 
 
 def _to_rgb(frame):

@@ -21,12 +21,13 @@ dependencies = [
     "compressed-rtf>=1.0.6",  # recover.py
     "icalendar>=6",
     "libpff-python>=20231205",  # calpeople.py: the people readpst leaves out of calendar items
-    "openpyxl>=3.1",
+    "pypdfium2>=4",  # spreadsheet.py: the text on the finished pages
 ]
 
 [project.optional-dependencies]
 dev = [
     "pytest>=8",
+    "openpyxl>=3.1",  # writes the workbooks the tests convert
     "markdown-it-py>=3",  # scripts/readme_docs.py
 ]
 

@@ -407,8 +407,22 @@ output/
   anywhere, while names and ordinary words break only at spaces. Every page
   pst2pdf lays out is then checked, and a message that still would not fit is
   shown as plain text with a notice saying why. START HERE says how many.
-  PDF attachments and Office documents keep their own layout and are not
-  checked.
+  PDF attachments and Office documents other than spreadsheets keep their own
+  layout and are not checked.
+* **Spreadsheets show everything their cells hold.** Printed as it was saved, a
+  spreadsheet leaves out hidden sheets, rows and columns, filtered rows, cell
+  notes and anything outside the print area, cuts long text off at the next
+  cell, and prints a number wider than its column as `###`. Here all of it
+  prints. Columns are widened and text is wrapped where it would be cut off,
+  and the top of the page names what was hidden, as in
+  `Hidden in the original file: rows 5–9`. A formula shows the result saved in the file,
+  which is what the sender last saw. In the older .xls format, and in .xlsb
+  and .ods, a formula such as `TODAY()` still shows the day of the conversion.
+  The finished pages are then compared with
+  the cells. Text that still does not show, such as white text or a cell too
+  tall for a page, is listed on a page added at the end. If a spreadsheet
+  cannot be checked, the added page says so. A large hidden sheet can add many
+  pages: `--survey` gives the count beforehand.
 * **Deleted mail.** Messages in the archive’s Deleted Items folder, and in
   folders under it, are included like any others. The index names the folder
   each message came from.

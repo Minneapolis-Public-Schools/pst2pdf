@@ -212,7 +212,8 @@ With `--survey`:
       `soffice --headless --convert-to pdf`, one fresh
       `-env:UserInstallation=file://<tmp>` per call so parallel runs do not
       collide, `timeout` from options, killed on expiry → placeholder
-      “conversion timed out”.
+      “conversion timed out”. Workbooks (`spreadsheet.EXTS`) go through
+      `spreadsheet.py` first, see below.
     * Images: png jpg jpeg gif bmp tif tiff webp → Pillow → single- or
       multi-page PDF fit to Letter with margins, one page per frame.
     * pdf → pypdf pass-through that drops JavaScript, embedded files, form
@@ -486,7 +487,7 @@ terms or patterns; it notes on stderr that `--terms`, `--patterns` and
   readpst. Skip (not fail) when they are missing, as the existing render
   tests do. Pypdf, pdfplumber, reportlab and Pillow are pure Python or wheel
   installs and are always available. Test against them for real.
-* The Docker image is the integration environment, and `pip install pytest` there
+* The Docker image is the integration environment, and `pip install pytest openpyxl` there
   needs the network flag dropped.
 * Regression-test against a real archive kept outside the repository. Never
   copy its contents into tests, fixtures, or reports.
@@ -512,6 +513,20 @@ are the deliberate departures, recorded so the contract stays honest.
   only an owner password pass through decrypted. Caps not in
   the contract: 5 MiB for text/HTML, 200 image frames, 100 listed zip
   entries, 4 concurrent soffice instances.
+* **`spreadsheet.prepare(content, name) -> Prepared | None`** rewrites an
+  .xlsx so that everything in it prints, as a SAX stream over the parts it
+  changes. Prefixes, drawings and unknown parts are kept as they are. .xls,
+  .xlsb and .ods are first saved as .xlsx by LibreOffice. Rows and columns are
+  shown and named only when they hold something. Every cell style gets a copy
+  that wraps and one that shrinks numbers to fit. A formula is dropped when a
+  result is saved with it. Widths are estimates on the wide side, since a wrap
+  that was not needed changes nothing. The result is saved as .ods and
+  `fit_rows` takes the saved heights out, so LibreOffice fits each row to its
+  text. `review(pdf, cells, notes)` then looks for the text of every cell in the
+  text of the pages, ignoring white space, and returns what goes on the added
+  page: cells not found in full, white text on no fill, and hidden rows and
+  columns too many to name in the header. None from `prepare`, or an error in
+  `review`, adds the page that says the workbook was not checked.
 * **`pdfclean.clean(writer, crop_images=False)`** runs at the end of
   `sanitize_pdf`. It reads each content stream with its own tokenizer and
   changes only the bytes it has to, so pages render as before. `BDC` and `DP`
@@ -565,7 +580,8 @@ are the deliberate departures, recorded so the contract stays honest.
   whose notice says why (`RunStats.offpage_fallbacks`). Any other rendered
   page with any (attachments, report pages) is logged and counted in
   `RunStats.offpage_text`, which should be 0. Pass-through PDFs and
-  LibreOffice output are not checked.
+  LibreOffice output are not checked (workbooks are, by
+  `spreadsheet.review`, for text missing from the page).
 * **Times**: `cli.parse_tree` converts every aware date to the container’s
   local zone (`TZ`), and every date format shows the zone name. `calendar`
   converts the same way and its body carries only what the header cannot

@@ -46,7 +46,7 @@ docker run --rm --network none -v "$(pwd)":/data pst2pdf /data/archive.pst /data
 
 `--network none` is correct for real runs, because rendering blocks all
 non-`data:` resource fetches, so it needs no network. Only drop the flag if running the test
-suite inside the container, since `pip install pytest` needs to reach the index.
+suite inside the container, since `pip install pytest openpyxl` needs to reach the index.
 
 Something that reaps orphans has to be PID 1. The image’s ENTRYPOINT is
 `tini -- pst2pdf` for that reason. LibreOffice probes for a signing backend
@@ -189,7 +189,8 @@ communicating only through the dataclasses in `model.py`:
    timeout kill, and started through **confine.py** so it can open only its
    own folder: an RTF `INCLUDEPICTURE` pulled another message’s page into an
    attachment), Pillow for images, pypdf sanitizing pass-through for PDFs,
-   reportlab for plain text (`textpdf.py`: the old WeasyPrint `<pre>` page
+   **spreadsheet.py** for workbooks before LibreOffice prints them (see
+   below), reportlab for plain text (`textpdf.py`: the old WeasyPrint `<pre>` page
    line for line, falling back to WeasyPrint when DejaVu Sans Mono lacks a
    glyph) and for tab- or comma-delimited exports as aligned tables (header
    repeated per page, empty columns noted and left out, words never split
@@ -200,6 +201,20 @@ communicating only through the dataclasses in `model.py`:
    (forkserver, since the converter is multi-threaded by then), not behind
    one lock: on 12 logs, 20 HTML files and 10 forwards it went from 81 s to
    under 2 s. `--jobs 1` lays out inline.
+   A workbook takes three LibreOffice runs at most: to .xlsx when it is .xls,
+   .xlsb or .ods, then `spreadsheet.prepare` edits the XML (hidden sheets,
+   rows and columns shown and named in the page header, print areas and
+   filters dropped, text that would be cut off wrapped, columns widened,
+   numbers shrunk rather than `###`, formulas replaced by their saved
+   results), then to .ods, then to PDF. The .ods step is load-bearing:
+   LibreOffice never fits rows to their text in an .xlsx, and in an .ods only
+   the first 200 rows unless `fit_rows` removes the saved heights. The first
+   run still recalculates volatile formulas such as TODAY() in .xls, .xlsb and
+   .ods. openpyxl
+   did this before and dropped text boxes and saved results, so it is only
+   used by the tests. `spreadsheet.review` compares the pages with every cell
+   and lists what does not show on an added page. A workbook `prepare` cannot
+   read gets a page saying it was not checked.
    Every PDF that comes out of LibreOffice or in as an attachment then goes
    through **pdfclean.py**, which removes what a page carries and does not
    show (replacement text, undrawn objects, unknown keys, photo metadata) and,
@@ -416,7 +431,7 @@ was removed. It is an error that points at `--triage`.
 ```
 pst2pdf/
 ├── Dockerfile            # python:3.12-slim-bookworm + pst-utils + WeasyPrint libs + LibreOffice (nogui) + Noto Sans CJK + Noto Color Emoji
-├── pyproject.toml        # hatchling; jinja2, weasyprint, pypdf, pdfplumber, reportlab, Pillow, extract-msg, compressed-rtf, icalendar, libpff-python
+├── pyproject.toml        # hatchling; jinja2, weasyprint, pypdf, pdfplumber, reportlab, Pillow, extract-msg, compressed-rtf, icalendar, libpff-python, pypdfium2
 ├── pst2pdf.sh            # wrapper
 ├── PRIVACY.md            # what the tool does with data, and how that is enforced
 ├── SECURITY.md           # how to report a vulnerability, what counts
@@ -436,6 +451,7 @@ pst2pdf/
 │   ├── survey.py         # page budget: START HERE’s largest attachments, --survey
 │   ├── decisions.py      # --decisions: the reviewers’ per-attachment decisions (latest, omit)
 │   ├── searchreport.py   # --search-report: the Purview query from the export’s Summary CSV
+│   ├── spreadsheet.py    # workbooks: shows hidden content, no cut-off text, checks the pages against the cells
 │   ├── textpdf.py        # plain text and delimited tables straight to PDF (reportlab)
 │   ├── embeddedcmap.py   # pdfminer reads embedded-CMap fonts (for premark)
 │   └── natives.py        # original attachment files: --triage IDs, files and index; --keep-natives
