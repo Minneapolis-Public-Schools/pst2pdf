@@ -40,7 +40,7 @@ from email.utils import parsedate_to_datetime
 from html import escape
 from pathlib import Path
 
-from . import textpdf
+from . import confine, pdfclean, textpdf
 from .model import Attachment, ConvertedAttachment, MessageModel, Options
 
 try:  # POSIX only, and imported here so the fork hook never has to (see below)
@@ -70,10 +70,12 @@ __all__ = [
 #:
 #: /AA page actions, /AF associated files (their EmbeddedFile streams would
 #: otherwise survive), /Metadata XMP packets, /PieceInfo vendor private data,
-#: /Thumb thumbnails, /B article beads, /StructParents structure-tree links,
-#: /OC optional-content membership.
+#: /Thumb thumbnails, /StructParents structure-tree links, /OC
+#: optional-content membership. Not /B, a page's article beads, which
+#: ``sanitize_pdf`` drops from the page alone: anywhere else it is a name the
+#: file chose, and a font or picture called /B went missing from its page.
 SANITIZE_EXCLUDED_KEYS: tuple[str, ...] = (
-    "/AA", "/AF", "/Metadata", "/PieceInfo", "/Thumb", "/B", "/StructParents", "/OC",
+    "/AA", "/AF", "/Metadata", "/PieceInfo", "/Thumb", "/StructParents", "/OC",
 )
 
 #: The only keys a sanitized page dictionary may carry. Anything else,
@@ -405,7 +407,7 @@ def _num(value: float):
     return NumberObject(int(value)) if float(value).is_integer() else FloatObject(value)
 
 
-def sanitize_pdf(content: bytes, out_path: Path) -> dict[str, int]:
+def sanitize_pdf(content: bytes, out_path: Path, crop_images: bool = False) -> dict[str, int]:
     """Rebuild *content* page by page at *out_path* without active content.
 
     Only page objects are copied into a fresh writer, so document-level
@@ -417,6 +419,8 @@ def sanitize_pdf(content: bytes, out_path: Path) -> dict[str, int]:
     appearance stream, every remaining annotation (links, notes, file
     attachments, widgets) is removed, and finally each page dictionary is
     reduced to :data:`PAGE_ALLOWED_KEYS` so unknown vendor keys cannot pass.
+    :mod:`pdfclean` then takes out what the pages carry and do not show
+    (*crop_images*: the cropped-off parts of pictures too).
     Raises :class:`_Placeholder` for a PDF that needs a password.
     """
     from pypdf import PdfReader, PdfWriter
@@ -437,6 +441,7 @@ def sanitize_pdf(content: bytes, out_path: Path) -> dict[str, int]:
     stats = {"pages": 0, "flattened": 0, "annotations": 0}
     writer = PdfWriter()
     for src in reader.pages:
+        src.pop("/B", None)
         page = writer.add_page(src, excluded_keys=SANITIZE_EXCLUDED_KEYS)
         annots = page.get("/Annots")
         if annots is not None:
@@ -450,6 +455,9 @@ def sanitize_pdf(content: bytes, out_path: Path) -> dict[str, int]:
         for key in list(page.keys()):
             if key not in PAGE_ALLOWED_KEYS:
                 del page[key]
+    stats.update(pdfclean.clean(writer, crop_images))
+    # What was dropped is still in the writer until it is told to let go.
+    writer.compress_identical_objects(remove_duplicates=False, remove_unreferenced=True)
     writer.add_metadata({"/Producer": "pst2pdf"})
     with out_path.open("wb") as fh:
         writer.write(fh)
@@ -556,6 +564,11 @@ class Converter:
         self._cache: dict[str, Future[ConvertedAttachment]] = {}
         self.blocked_urls = 0  # remote resources refused while laying out HTML attachments
         self.soffice = shutil.which("soffice") or shutil.which("libreoffice")
+        # A document can name other files for LibreOffice to read. It must not
+        # be able to reach the other messages (confine.py).
+        self._confine = confine.abi() > 0
+        if self.soffice and not self._confine:
+            log.warning("this system cannot confine LibreOffice to its own files; use the Docker image for real archives")
 
     # -- public API -------------------------------------------------------
 
@@ -700,6 +713,8 @@ class Converter:
         out_dir = tmp / "out"
         out_dir.mkdir()
         cmd = self._soffice_command(src, out_dir, profile)
+        if self._confine:
+            cmd = confine.command(tmp.resolve(), cmd)
         env = {
             "HOME": str(tmp),
             "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
@@ -719,7 +734,7 @@ class Converter:
         # Office exports carry link annotations (and can carry attached files);
         # the same pass-through hygiene as for PDF attachments applies.
         clean = tmp / "clean.pdf"
-        sanitize_pdf(produced.read_bytes(), clean)
+        sanitize_pdf(produced.read_bytes(), clean, crop_images=True)
         return clean, method
 
     def _soffice_command(self, src: Path, out_dir: Path, profile: Path) -> list[str]:

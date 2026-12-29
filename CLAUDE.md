@@ -168,7 +168,9 @@ communicating only through the dataclasses in `model.py`:
    together, unreadable and invisible to whole-word search. Those go to the
    text or HTML path instead. LibreOffice
    headless for Office formats (fresh profile per call, macros disabled,
-   timeout kill), Pillow for images, pypdf sanitizing pass-through for PDFs,
+   timeout kill, and started through **confine.py** so it can open only its
+   own folder: an RTF `INCLUDEPICTURE` pulled another message’s page into an
+   attachment), Pillow for images, pypdf sanitizing pass-through for PDFs,
    reportlab for plain text (`textpdf.py`: the old WeasyPrint `<pre>` page
    line for line, falling back to WeasyPrint when DejaVu Sans Mono lacks a
    glyph) and for tab- or comma-delimited exports as aligned tables (header
@@ -180,6 +182,11 @@ communicating only through the dataclasses in `model.py`:
    (forkserver, since the converter is multi-threaded by then), not behind
    one lock: on 12 logs, 20 HTML files and 10 forwards it went from 81 s to
    under 2 s. `--jobs 1` lays out inline.
+   Every PDF that comes out of LibreOffice or in as an attachment then goes
+   through **pdfclean.py**, which removes what a page carries and does not
+   show (replacement text, undrawn objects, unknown keys, photo metadata) and,
+   for LibreOffice output only, paints over the cropped-off parts of pictures.
+   It must never change what shows: check a change to it by comparing renders.
 6. **report.py + wordlist.py** — placeholders, cross-references, zip-contents
    sheets, the index, the exceptions table (front matter behind the index),
    START HERE, the DO NOT RELEASE pre-mark file, manifest.json, and the word
@@ -265,7 +272,8 @@ pages. `omit`: the attachments a row covers are not produced. The row must
 carry a note, which is all the one-page note in each slot and the exceptions
 row say (whether an attachment is out of scope or not public is the reviewers’ call),
 and a row with a `sha256` omits exactly those bytes, never other files that
-share the name.
+share the name. Withholding a zip or an attached email withholds the files
+inside it, in that message only (`Outcome.slots`).
 
 `--search-report PATH` puts the Purview search on START HERE (both kinds)
 and the survey, in `_search.html`, and in the manifest (`searchreport.py`).
@@ -391,6 +399,8 @@ pst2pdf/
 │   ├── extract.py  parse.py  calendar.py  organize.py
 │   ├── calpeople.py      # organizers and attendees, which readpst leaves out of .ics files
 │   ├── render.py  templates/
+│   ├── confine.py        # keeps LibreOffice to its own files (Landlock)
+│   ├── pdfclean.py       # hidden data and cropped-off picture parts, out of converted PDFs
 │   ├── convert.py  report.py  wordlist.py  assemble.py  premark.py
 │   ├── survey.py         # page budget: START HERE’s largest attachments, --survey
 │   ├── decisions.py      # --decisions: the reviewers’ per-attachment decisions (latest, omit)

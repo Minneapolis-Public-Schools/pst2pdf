@@ -147,6 +147,9 @@ class Outcome:
     withheld: dict[str, Withheld | Omitted] = field(default_factory=dict)  # sha256 -> why
     matched: dict[int, int] = field(default_factory=dict)  # rule line -> attachment slots covered
     kept: dict[int, list[str]] = field(default_factory=dict)  # rule line -> sha256 kept per group
+    # (seq, attachment index) -> why, for every slot withheld, the files inside
+    # a withheld zip or attached email included.
+    slots: dict[tuple[int, int], Withheld | Omitted] = field(default_factory=dict)
 
     def unmatched(self, rules: list[Rule]) -> list[Rule]:
         return [r for r in rules if not self.matched.get(r.line)]
@@ -213,6 +216,31 @@ def _when(dt: datetime | None) -> float:
     return dt.timestamp() if dt else float("-inf")
 
 
+def _cover_contents(entries, outcome: Outcome, produce: set[str]) -> None:
+    """Withholding a zip or an attached email withholds the files that came
+    out of it, which follow it as ``<name>/<file>`` with a sha256 of their own
+    that no rule named. Only there: the same bytes attached to another message
+    are not part of what was withheld. A file with its own ``produce`` row is
+    produced."""
+    whys: dict[str, list[Withheld | Omitted | None]] = {}
+    for seq, entry in enumerate(entries, start=1):
+        around: list[tuple[str, Withheld | Omitted]] = []  # the withheld attachments this one is inside
+        for index, att in enumerate(entry.model.attachments, start=1):
+            while around and not att.filename.startswith(around[-1][0]):
+                around.pop()
+            why = outcome.withheld.get(att.sha256)
+            if why is not None:
+                around.append((att.filename + "/", why))
+            elif around and att.sha256 not in produce:
+                why = around[-1][1]
+            if why is not None:
+                outcome.slots[(seq, index)] = why
+            whys.setdefault(att.sha256, []).append(why)
+    for sha, found in whys.items():
+        if sha not in outcome.withheld and all(found):  # produced nowhere, so never converted
+            outcome.withheld[sha] = found[0]
+
+
 def apply(entries, rules: list[Rule]) -> Outcome:
     """Decide which attachment bytes to withhold. *entries* are the organized
     messages in final order (message ``seq`` is position + 1)."""
@@ -266,4 +294,5 @@ def apply(entries, rules: list[Rule]) -> Outcome:
                 kept_date=kept_date,
                 kept_subject=subjects[first_seq[kept]],
             )
+    _cover_contents(entries, outcome, produce)
     return outcome

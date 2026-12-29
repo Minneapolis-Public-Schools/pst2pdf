@@ -362,8 +362,17 @@ main() {
         else
             ZIP_PATH="$OUT_DIR.zip"
             rm -f "$ZIP_PATH"
-            (cd "$(dirname "$OUT_DIR")" && zip -qr "$ZIP_PATH" "$OUT_BASE" -x "$OUT_BASE/$NATIVES_DIR/*") \
+            # -x takes a pattern, so the output folder's name must not be part
+            # of it: "[2026]" in a name matched nothing and let them all in.
+            (cd "$(dirname "$OUT_DIR")" && zip -qr "$ZIP_PATH" "$OUT_BASE" -x "*/$NATIVES_DIR/*") \
                 || die "zip failed (output is still in $OUT_DIR)"
+            ZIP_LIST="$(zip -sf "$ZIP_PATH")" \
+                || { rm -f "$ZIP_PATH"; die "could not check the zip, so it was deleted (output is still in $OUT_DIR)"; }
+            case "$ZIP_LIST" in
+                *"/$NATIVES_DIR/"*)
+                    rm -f "$ZIP_PATH"
+                    die "the zip held the unredacted originals, so it was deleted (output is still in $OUT_DIR)" ;;
+            esac
         fi
         printf '    zip: %s\n' "$ZIP_PATH"
         if [ "$TRIAGE" -eq 0 ] && [ -d "$OUT_DIR/$NATIVES_DIR" ]; then

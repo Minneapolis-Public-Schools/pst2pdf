@@ -184,8 +184,13 @@ def measure(
                     first_seq=bundle.seq,
                     first_date=bundle.model.date,
                 )
+            withheld = conv is not None and conv.status == "withheld"
+            if size.status == "withheld" and conv is not None and not withheld:
+                # Withheld inside a zip, but attached to this message on its own.
+                size.status, size.method, size.pages, size.full_copies = conv.status, conv.method, content, 0
+                size.reason = (conv.reason or "").strip() if conv.status == "placeholder" else ""
             size.copies += 1
-            if full:
+            if full and (not withheld or size.status == "withheld"):
                 size.full_copies += 1
 
     ranked = sorted(sizes.values(), key=lambda a: (-a.pages_in_volumes, -a.pages, a.first_seq, a.filename.lower()))

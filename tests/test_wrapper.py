@@ -424,6 +424,38 @@ def test_wrapper_zip_leaves_the_originals_out_except_for_triage(tmp_path):
     assert "a-pdfs/Original attachments - DO NOT RELEASE/A0001 plan.txt" in names
 
 
+@pytest.mark.skipif(shutil.which("zip") is None, reason="zip is needed")
+@pytest.mark.parametrize("name", ["Request [2026-01]", "a*b", "what?", "back\\slash", "export [1"])
+def test_wrapper_zip_leaves_the_originals_out_whatever_the_folder_is_called(tmp_path, name):
+    """The folder's name was part of zip's -x pattern, where brackets match
+    one character: the originals went in, and the script said they had not."""
+    import zipfile
+
+    archive = tmp_path / "a.pst"
+    archive.write_bytes(b"!BDN")
+    proc = _run_wrapper_writing(tmp_path, "--zip", "--keep-natives", "-o", str(tmp_path / name), str(archive))
+    assert proc.returncode == 0, proc.stderr
+    names = zipfile.ZipFile(tmp_path / f"{name}.zip").namelist()
+    assert any(n.endswith("Volume 01 of 01.pdf") for n in names)
+    assert not any("Original attachments" in n for n in names)
+
+
+@pytest.mark.skipif(shutil.which("zip") is None, reason="zip is needed")
+def test_wrapper_deletes_a_zip_that_holds_the_originals(tmp_path):
+    """If the exclusion ever fails again, no such zip is left behind."""
+    real = shutil.which("zip")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    (bin_dir / "zip").write_text(f'#!/bin/sh\n[ "$1" = -sf ] && exec {real} "$@"\nexec {real} "$1" "$2" "$3"\n')
+    (bin_dir / "zip").chmod(0o755)
+    archive = tmp_path / "a.pst"
+    archive.write_bytes(b"!BDN")
+    proc = _run_wrapper_writing(tmp_path, "--zip", "--keep-natives", str(archive))
+    assert proc.returncode != 0 and "unredacted originals" in proc.stderr
+    assert not (tmp_path / "a-pdfs.zip").exists()
+    assert "was left out of the zip" not in proc.stdout
+
+
 def _run_with_image(tmp_path: Path, wrapper: Path, revision: str, source: str) -> tuple[subprocess.CompletedProcess, Path]:
     bin_dir, built, _ = _shim_with_revision(tmp_path, revision, source)
     built.unlink(missing_ok=True)

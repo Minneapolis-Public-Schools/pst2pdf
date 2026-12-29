@@ -64,11 +64,28 @@ released, you are welcome to be credited in its notes.
   library, libpff, in a process of its own that is stopped after 15 minutes.
   If it fails, the run goes on and START HERE counts the items without them.
 * LibreOffice runs headless with a fresh profile for every file, with macros
-  disabled, and is stopped after 120 seconds.
+  disabled, and is stopped after 120 seconds. It can open the system’s own
+  files and the folder of the attachment it is converting, and nothing else,
+  so a document that names another file (another message’s page, say) gets
+  nothing. The Linux kernel enforces this (Landlock, in 5.13 and later). On a
+  kernel without it the run goes on and logs a warning, and message pages
+  still sit in a folder with a random name.
 * An attachment over 100 MB is not converted, and one that converts to more
   than 2,000 pages is not included. Each gets a page saying why, and a line
   in the exceptions table.
 * Attached PDFs and LibreOffice’s output are rebuilt page by page with
   scripts, form fields, annotations, embedded files and metadata removed.
+  Replacement and alternate text, layer names, comments, objects a page lists
+  but never draws, and metadata inside JPEG and JPEG 2000 pictures go too.
+* The cropped-off parts of pictures in Office files are painted over. This
+  does not cover drawings (EMF, SVG) or picture formats it cannot rewrite,
+  which are logged as a warning, and pictures in attached PDFs are left as
+  they are.
+* Three things in an attached PDF stay, because they can be part of the
+  evidence or are needed to search it: content outside a page’s crop box, text
+  drawn in the background’s color, and the invisible text layer of a scan.
+  Acrobat’s “Sanitize and remove hidden information” is the step for those.
+  A page whose drawing instructions cannot be read is also kept as it is, with
+  a warning.
 * Message bodies lose scripts, style blocks, frames, forms and alt text.
   Links are printed as visible text, and remote resources are never fetched.

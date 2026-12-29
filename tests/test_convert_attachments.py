@@ -464,7 +464,7 @@ def test_pdf_garbage_is_placeholder(converter):
 
 def test_sanitize_pdf_reports_counts(tmp_path):
     stats = sanitize_pdf(_nasty_pdf_bytes(), tmp_path / "clean.pdf")
-    assert stats == {"pages": 2, "flattened": 1, "annotations": 2}
+    assert stats == {"pages": 2, "flattened": 1, "annotations": 2, "unchecked": 0, "uncropped": 0}
 
 
 def test_pdf_passthrough_strips_page_level_channels(converter):
@@ -843,6 +843,7 @@ def _fake_soffice(tmp_path: Path, body: str) -> Path:
 def test_soffice_timeout_kills_process_group(converter, tmp_path):
     pid_file = tmp_path / "grandchild.pid"
     # Like oosplash forking soffice.bin: the grandchild outlives the child.
+    converter._confine = False  # the stand-in writes its notes outside its folder
     converter.soffice = str(
         _fake_soffice(tmp_path, f"sleep 300 &\necho $! > '{pid_file}'\nwait\n")
     )
@@ -915,6 +916,7 @@ def test_soffice_invocation_is_isolated(converter, tmp_path):
     """The fake soffice records its environment and writes out/input.pdf."""
     stub = _stub_pdf(tmp_path / "stub.pdf")
     record = tmp_path / "record.txt"
+    converter._confine = False  # the stand-in writes its notes outside its folder
     converter.soffice = str(
         _fake_soffice(
             tmp_path,
@@ -1088,6 +1090,7 @@ def test_xlsx_is_preprocessed_before_soffice(converter, tmp_path):
     stub = _stub_pdf(tmp_path / "stub.pdf")
     keep = tmp_path / "staged"
     keep.mkdir()
+    converter._confine = False  # the stand-in writes its notes outside its folder
     converter.soffice = str(
         _fake_soffice(
             tmp_path,
@@ -1118,6 +1121,7 @@ def test_broken_xlsx_is_handed_over_unchanged(converter, tmp_path):
     keep = tmp_path / "staged"
     keep.mkdir()
     stub = _stub_pdf(tmp_path / "stub.pdf")
+    converter._confine = False  # the stand-in writes its notes outside its folder
     converter.soffice = str(
         _fake_soffice(
             tmp_path,
@@ -1138,6 +1142,7 @@ def test_broken_xlsx_is_handed_over_unchanged(converter, tmp_path):
 
 @pytest.mark.skipif(os.name != "posix", reason="shell script stand-in")
 def test_soffice_failure_is_placeholder(converter, tmp_path):
+    converter._confine = False  # the stand-in writes its notes outside its folder
     converter.soffice = str(_fake_soffice(tmp_path, "echo 'Error: source file could not be loaded' >&2\nexit 1\n"))
     res = converter.convert(Attachment("memo.docx", minimal_docx(), ""))
     assert res.status == "placeholder"

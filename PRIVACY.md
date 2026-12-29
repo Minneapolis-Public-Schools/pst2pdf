@@ -25,6 +25,10 @@ be checked (see “Checking for yourself”).
   images and tracking pixels. The renderer refuses every resource that is not
   embedded in the message itself, so converting an archive never tells a
   sender that their message was opened.
+* **One attachment cannot read another message.** LibreOffice, which opens
+  files from anyone who sent mail, can open only the attachment it is
+  converting and the system’s own files. This needs a Linux kernel with
+  Landlock (5.13 or later), and the run logs a warning without it.
 * **No network code.** Nothing in `src/pst2pdf` opens a network connection.
   The only time the project touches the internet is when the Docker image is
   built (see “Where the guarantees stop”).
@@ -66,7 +70,8 @@ care:
 
 `--zip` packs the output folder into a zip beside it. That zip never includes
 the original attachments, except for a `--triage` run, whose zip is named
-“DO NOT RELEASE”.
+“DO NOT RELEASE”. The script checks the finished zip, and deletes it and stops
+if they are in it.
 
 The script’s messages in your terminal can include attachment file names in
 warnings and errors (and, with `-v`, in every log line), so your terminal’s

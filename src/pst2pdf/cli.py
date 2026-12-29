@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import logging
 import os
+import secrets
 import sys
 import tempfile
 from collections import defaultdict
@@ -186,7 +187,9 @@ def _render_messages(
     entries: list[organize.Organized], work: Path, jobs: int, options: Options, stats: dict
 ) -> dict[int, Path]:
     """Render every message page through the pool; returns seq -> PDF path."""
-    out_dir = work / "messages"
+    # Not a name an attachment could guess: LibreOffice is kept out of here
+    # (confine.py), and where a kernel cannot do that, this still is in the way.
+    out_dir = work / f"messages-{secrets.token_hex(8)}"
     out_dir.mkdir(parents=True, exist_ok=True)
     done: dict[int, Path] = {}
     pending: dict[Future, _Pending] = {}
@@ -259,6 +262,12 @@ def _apply_decisions(entries, options: Options, stats: dict) -> dict[str, decisi
     return outcome.withheld
 
 
+def _withheld_result(att, why: decisions.Withheld | decisions.Omitted, options: Options) -> ConvertedAttachment:
+    return ConvertedAttachment(
+        att, "withheld", "none", None, 0, why.reason(options.withheld_by), why.summary(), why.rule.decision
+    )
+
+
 def _convert_attachments(
     entries,
     options: Options,
@@ -275,10 +284,7 @@ def _convert_attachments(
         for att in entry.model.attachments:
             why = (withheld or {}).get(att.sha256)
             if why is not None:
-                results.setdefault(
-                    att.sha256,
-                    ConvertedAttachment(att, "withheld", "none", None, 0, why.reason(options.withheld_by), why.summary(), why.rule.decision),
-                )
+                results.setdefault(att.sha256, _withheld_result(att, why, options))
     if options.triage:
         # Nothing is converted: each attachment is written as the original file.
         for entry in entries:
@@ -343,13 +349,19 @@ def _mark_containers(bundles: list[MessageBundle], containers: dict[int, dict[st
         if not names:
             continue
         for entry in bundle.attachments:
+            if entry.converted is not None and entry.converted.status == "withheld":
+                continue  # its note says why; "its files follow" would be untrue
             if entry.filename in names and entry.converted is not None and entry.duplicate_of is None:
                 entry.converted = replace(
                     entry.converted, status="container", pdf_path=None, page_count=0, reason=names[entry.filename]
                 )
 
 
-def _build_bundles(entries, message_pdfs, converted, options: Options) -> list[MessageBundle]:
+def _build_bundles(entries, message_pdfs, converted, options: Options, withheld_slots=None) -> list[MessageBundle]:
+    """*withheld_slots*: (seq, index) -> why, for the slots a decision covers.
+    A file inside a withheld zip is withheld there even when the same bytes
+    are produced where another message carried them."""
+    withheld_slots = withheld_slots or {}
     first_seen: dict[str, tuple[int, int]] = {}  # sha256 -> (seq, index) of first copy
     bundles: list[MessageBundle] = []
     for seq, entry in enumerate(entries, start=1):
@@ -370,6 +382,9 @@ def _build_bundles(entries, message_pdfs, converted, options: Options) -> list[M
             digest = att.sha256
             duplicate_of = None
             conv: ConvertedAttachment | None = converted[digest]
+            why = withheld_slots.get((seq, index))
+            if why is not None:
+                conv = _withheld_result(att, why, options)
             # A withheld copy gets its own note in every message that carried
             # it, not a cross-reference to another message's note. So does a
             # triage slot: its page names the file directly.
@@ -377,7 +392,7 @@ def _build_bundles(entries, message_pdfs, converted, options: Options) -> list[M
             if options.dedup_attachments and not own_page and digest in first_seen and first_seen[digest][0] != seq:
                 duplicate_of = first_seen[digest][0]
                 conv = None
-            else:
+            elif conv is None or conv.status != "withheld":
                 first_seen.setdefault(digest, (seq, index))
             bundle.attachments.append(
                 AttachmentEntry(
@@ -427,6 +442,8 @@ def _assign_appendix(
     by_key: dict[object, AppendixItem] = {}
     for bundle in sorted(bundles, key=lambda b: b.seq):
         for entry in bundle.attachments:
+            if entry.converted is not None and entry.converted.status == "withheld":
+                continue
             conv = converted.get(entry.sha256)
             if not _appendix_eligible(conv, options):
                 continue
@@ -553,7 +570,9 @@ def _render_attachment_pages(
 def _first_copy(bundles_by_seq: dict[int, MessageBundle], entry: AttachmentEntry) -> tuple[MessageBundle, AttachmentEntry]:
     first_bundle = bundles_by_seq[entry.duplicate_of]  # type: ignore[index]
     for cand in first_bundle.attachments:
-        if cand.sha256 == entry.sha256 and cand.duplicate_of is None:
+        if cand.sha256 != entry.sha256 or cand.duplicate_of is not None:
+            continue
+        if cand.converted is None or cand.converted.status != "withheld":  # not the copy inside a withheld zip
             return first_bundle, cand
     raise RuntimeError(f"cross-reference target for {entry.filename} not found in message {entry.duplicate_of}")
 
@@ -670,7 +689,8 @@ def build_volumes(extract_root: Path, output_dir: Path, options: Options, work: 
     stage("Listing attachments" if options.triage else "Converting attachments")
     converted = _convert_attachments(entries, options, work, withheld, stats)
 
-    bundles = _build_bundles(entries, message_pdfs, converted, options)
+    outcome = stats.get("decision_outcome")
+    bundles = _build_bundles(entries, message_pdfs, converted, options, outcome.slots if outcome else None)
     appendix = _assign_appendix(bundles, converted, options)
     _mark_containers(bundles, containers)
     files = natives.assign_ids(bundles) if options.triage else []

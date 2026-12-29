@@ -40,7 +40,13 @@ converts them. So pst2pdf produces a few large volumes instead:
   page: link targets, bookmark titles, metadata, image alt text, embedded
   files, and text laid out past the edge of the page, which is cut from view
   but stays in the text layer. Redaction only reaches what the reviewer can
-  see, so the converter creates none of these.
+  see, so the converter creates none of these, and it takes them out of
+  attached PDFs along with replacement text, layer names, pictures a page
+  lists but never draws, and photo metadata. The parts of a picture that were
+  cropped off in a Word, Excel or PowerPoint file are painted over. Some
+  content of an attached PDF stays in it unseen: text outside a cropped page,
+  text in the page’s own color, and the text layer of a scan. That is why the
+  last step in Acrobat is always Sanitize.
 * **Citable pages.** Productions are normally Bates-numbered, so every page
   has an ID for redaction logs and completeness questions. `--no-bates` turns
   that off for a small production, where a high page number invites the
@@ -383,8 +389,9 @@ output/
   pointing to the first copy’s pages.
 * **Bookmarks and metadata carry no content.** Bookmarks are message numbers
   and dates only. Links in bodies are rendered as visible text, never as link
-  annotations. Image alt text is dropped. Nothing is embedded. The only copy
-  of any name is on a visible page, where redaction reaches it.
+  annotations. Image alt text is dropped. Nothing is embedded. What an
+  attached PDF can still hold out of sight is listed under “No hidden
+  channels” above.
 * **Pre-marked redactions** (optional). With `--terms`, every occurrence of
   each listed name or phrase is marked for redaction in the volumes as a
   proposal only: the marks appear in Acrobat’s Redact tool as marked but not
@@ -485,6 +492,11 @@ and may be a pattern with `*` for a report whose name changes daily.
   the attachment was and in the exceptions table. The tool adds no wording of
   its own, since whether an attachment is out of scope or not public is the
   reviewers’ call.
+
+Leaving out a zip or an attached email, with either decision, leaves out the
+files inside it, each with the same note. To produce one of them anyway, give
+it a `produce` row with its SHA-256. The same file attached to another message
+on its own is not affected.
 
 A decision the tool does not know, or an `omit` without a note, stops the run
 before it starts, naming the line. A row that matches nothing is warned

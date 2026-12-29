@@ -138,6 +138,9 @@ def assign_ids(bundles: list[MessageBundle]) -> list[NativeFile]:
                 nf.file_name = file_name(nf.id, entry.filename)
             files.append(nf)
             by_sha[entry.sha256] = nf
+        elif nf.status != "file" and entry.converted.status == "native":
+            # Withheld inside a zip, but attached to this message on its own.
+            nf.status, nf.file_name = "file", file_name(nf.id, nf.filename)
         nf.carriers.append((bundle.seq, entry.index))
         entry.file_id = nf.id
     return files

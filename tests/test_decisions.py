@@ -424,3 +424,92 @@ def test_a_single_omitted_attachment_keeps_its_row_as_it_is():
                        withheld=True, decision="omit")
     (grouped,) = group_withheld([row])
     assert grouped == row
+
+
+# --- a withheld zip or attached email covers what is inside it ----------------------
+
+
+def _sha(content: bytes) -> str:
+    return Attachment("x", content, "").sha256
+
+
+def test_omitting_a_zip_omits_the_files_inside_it():
+    entries = _entries(
+        (_day(0), [("case.zip", b"zip"), ("case.zip/memo.txt", b"memo"), ("case.zip/list.txt", b"list"), ("cover.txt", b"cover")]),
+        (_day(1), [("list.txt", b"list")]),
+    )
+    outcome = decisions.apply(entries, [decisions.Rule(2, "omit", "case.zip", _sha(b"zip"), "Privileged")])
+    assert sorted(outcome.slots) == [(1, 1), (1, 2), (1, 3)]
+    # The loose copy on message 2 was never part of the zip, so it is produced.
+    assert set(outcome.withheld) == {_sha(b"zip"), _sha(b"memo")}
+
+
+def test_a_file_inside_an_omitted_zip_can_be_produced_by_its_own_row():
+    entries = _entries((_day(0), [("case.zip", b"zip"), ("case.zip/memo.txt", b"memo"), ("case.zip/list.txt", b"list")]))
+    rules = [
+        decisions.Rule(2, "omit", "case.zip", _sha(b"zip"), "Privileged"),
+        decisions.Rule(3, "produce", "", _sha(b"list")),
+    ]
+    assert sorted(decisions.apply(entries, rules).slots) == [(1, 1), (1, 2)]
+
+
+def test_only_the_omitted_one_of_two_zips_with_one_name_is_covered():
+    entries = _entries(
+        (_day(0), [("a.zip", b"first"), ("a.zip/1.txt", b"one"), ("a.zip", b"second"), ("a.zip/2.txt", b"two")]),
+    )
+    outcome = decisions.apply(entries, [decisions.Rule(2, "omit", "a.zip", _sha(b"first"), "Privileged")])
+    assert sorted(outcome.slots) == [(1, 1), (1, 2)]
+
+
+def test_omitting_an_attached_email_omits_its_files_at_any_depth():
+    entries = _entries(
+        (_day(0), [("Advice.eml", b"eml"), ("Advice.eml/a.zip", b"zip"), ("Advice.eml/a.zip/memo.txt", b"memo"), ("b.txt", b"b")]),
+    )
+    outcome = decisions.apply(entries, [decisions.Rule(2, "omit", "Advice.eml", _sha(b"eml"), "Privileged")])
+    assert sorted(outcome.slots) == [(1, 1), (1, 2), (1, 3)]
+
+
+def _zip_bytes(**files: str) -> bytes:
+    import zipfile
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        for name, text in files.items():
+            zf.writestr(name.replace("_", "."), text)
+    return buf.getvalue()
+
+
+@pytest.mark.parametrize("triage", [False, True])
+def test_omitted_zip_end_to_end(tmp_path, recorded_render, triage):
+    """The zip's contents used to be produced, behind a page saying so."""
+    inbox = tmp_path / "extract" / "Inbox"
+    inbox.mkdir(parents=True)
+    data = _zip_bytes(memo_txt="privileged memo", list_txt="shared list")
+    write_eml(make_message(subject="Case", attachments=[("case.zip", data)], date="Mon, 01 Jan 2024 09:00:00 -0600"), inbox / "1.eml")
+    write_eml(make_message(subject="List", attachments=[("list.txt", b"shared list")], date="Tue, 02 Jan 2024 09:00:00 -0600"), inbox / "2.eml")
+    rules = _csv(tmp_path / "d.csv", [{"filename": "case.zip", "sha256": _sha(data), "decision": "omit", "note": "Privileged"}])
+    out = tmp_path / "out"
+    opts = Options(request_id="R", jobs=1, decisions_file=rules, triage=triage)
+    stats = cli.build_volumes(tmp_path / "extract", out, opts, tmp_path / "work")
+    assert stats["errors"] == 0
+    assert stats["attachments_omitted"] == 3 and stats["attachments_containers"] == 0
+    if triage:
+        originals = [p for p in (out / "Original attachments - DO NOT RELEASE").iterdir() if p.name != "README.txt"]
+        assert [p.read_bytes() for p in originals] == [b"shared list"]
+    else:
+        assert stats["attachments_converted"] == 1 and stats["attachments_crossref"] == 0
+
+
+def test_survey_counts_a_file_withheld_in_a_zip_but_produced_on_its_own(tmp_path, recorded_render):
+    inbox = tmp_path / "extract" / "Inbox"
+    inbox.mkdir(parents=True)
+    data = _zip_bytes(list_txt="shared list")
+    write_eml(make_message(subject="Case", attachments=[("case.zip", data)], date="Mon, 01 Jan 2024 09:00:00 -0600"), inbox / "1.eml")
+    write_eml(make_message(subject="List", attachments=[("list.txt", b"shared list")], date="Tue, 02 Jan 2024 09:00:00 -0600"), inbox / "2.eml")
+    rules = _csv(tmp_path / "d.csv", [{"sha256": _sha(data), "decision": "omit", "note": "Privileged"}])
+    out = tmp_path / "out"
+    cli.build_volumes(tmp_path / "extract", out, Options(request_id="R", jobs=1, survey=True, decisions_file=rules), tmp_path / "work")
+    with (out / "Attachment survey.csv").open(encoding="utf-8-sig", newline="") as fh:
+        rows = {r["sha256"]: r for r in csv.DictReader(fh)}
+    assert set(rows) == {_sha(data), _sha(b"shared list")}
+    assert int(rows[_sha(b"shared list")]["pages"]) >= 1

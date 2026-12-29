@@ -477,9 +477,24 @@ are the deliberate departures, recorded so the contract stays honest.
   `pillow-heif` when installed.
 * **`Converter`** also exposes `submit()`, `convert_all()`, `close()` and the
   context-manager protocol. LibreOffice output is sanitized like attached
-  PDFs. PDFs with only an owner password pass through decrypted. Caps not in
+  PDFs. soffice is started through `confine.py`, which gives up every file
+  but the conversion’s own folder and the system’s (Landlock) and then execs
+  it. It runs as a script, not in `preexec_fn`, since the parent is
+  multi-threaded, and never runs the command if it cannot confine it.
+  `Converter._confine` is false where the kernel has no Landlock. PDFs with
+  only an owner password pass through decrypted. Caps not in
   the contract: 5 MiB for text/HTML, 200 image frames, 100 listed zip
   entries, 4 concurrent soffice instances.
+* **`pdfclean.clean(writer, crop_images=False)`** runs at the end of
+  `sanitize_pdf`. It reads each content stream with its own tokenizer and
+  changes only the bytes it has to, so pages render as before. `BDC` and `DP`
+  lose their property lists, each page and form gets a resource dictionary of
+  its own with only the names it uses, and image and form dictionaries keep an
+  allowlist of keys. `crop_images` (LibreOffice output only) follows the clip
+  as an upright box around each path, never smaller than what shows, takes the
+  union over every use of an image, and paints the rest white without changing
+  the image’s size. Anything it cannot follow is left as it was and counted in
+  `unchecked` or `uncropped`.
 * **`Organized` and `MessageBundle`** carry `copies`, the number of times the
   archive held the message, because a Microsoft Purview export holds the same
   message once per mailbox searched into one flat folder, so a folder list alone cannot
@@ -618,6 +633,11 @@ are the deliberate departures, recorded so the contract stays honest.
   latest of N is attached to message M” (each `Withheld` or `Omitted`
   gives its own through `outcome()`). Fed back unchanged, it yields the
   same rules.
+* Withholding a zip or an attached email covers the files that follow it as
+  `<name>/<file>`. They have sha256s no rule named, and the same bytes may be
+  produced elsewhere, so `Outcome.slots` says which (message, attachment)
+  slots are withheld and `Outcome.withheld` gains only the bytes produced
+  nowhere. A `produce` row for a file’s own sha256 exempts it.
 * `omit` (added with `--triage`): the attachments a row covers are not
   produced. A row with a `sha256` covers exactly those bytes, so the row for
   one `Budget.xlsx` never omits another file of the same name; only a row

@@ -513,6 +513,7 @@ def _append_pdf(writer: PdfWriter, path: Path, what: str) -> int:
         reader = PdfReader(str(path))
         n = 0
         for page in reader.pages:
+            page.pop("/B", None)
             writer.add_page(page, excluded_keys=SANITIZE_EXCLUDED_KEYS)
             n += 1
     except AssembleError:
