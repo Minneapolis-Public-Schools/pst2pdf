@@ -1,0 +1,26 @@
+
+  {%- if counts.decisions_unmatched %}
+  <p class="found"><strong>{{ counts.decisions_unmatched | length | thousands }} row{{ " of the decisions file matches" if counts.decisions_unmatched | length == 1 else "s of the decisions file match" }}
+    no attachment, so {{ "it" if counts.decisions_unmatched | length == 1 else "they" }} changed nothing.</strong> Check the name or sha256 before
+    anything is released:</p>
+  <ul>
+    {%- for line in counts.decisions_unmatched[:20] %}
+    <li style="overflow-wrap: anywhere">{{ line }}</li>
+    {%- endfor %}
+    {%- if counts.decisions_unmatched | length > 20 %}
+    <li>and {{ (counts.decisions_unmatched | length - 20) | thousands }} more, in the manifest</li>
+    {%- endif %}
+  </ul>
+  {%- endif %}
+  {%- if counts.decisions_undecided %}
+  <p class="found"><strong>{{ counts.decisions_undecided | length | thousands }} row{{ " of the decisions file has" if counts.decisions_undecided | length == 1 else "s of the decisions file have" }}
+    a note but no decision.</strong> A production run will not start until each says omit, latest or produce:</p>
+  <ul>
+    {%- for line in counts.decisions_undecided[:20] %}
+    <li style="overflow-wrap: anywhere">{{ line }}</li>
+    {%- endfor %}
+    {%- if counts.decisions_undecided | length > 20 %}
+    <li>and {{ (counts.decisions_undecided | length - 20) | thousands }} more, in the manifest</li>
+    {%- endif %}
+  </ul>
+  {%- endif %}

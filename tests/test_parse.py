@@ -638,3 +638,202 @@ def test_no_bcc_and_content_hash_ignores_bcc(tmp_path):
     assert a.bcc_addrs == ""
     # The sender's copy and a recipient's copy must still dedup by content hash.
     assert a.content_hash == b.content_hash
+
+
+# ---------------------------------------------------------------------------
+# Emails attached to emails
+# ---------------------------------------------------------------------------
+
+
+def _readpst_embedded(boundary: int, inner_boundary: int, ics: int = 0, stamp: str = "") -> bytes:
+    """An email attached to an email exactly as readpst 0.6.76 writes it: an
+    unnamed message/rfc822 part, opened by an mbox line, random boundaries."""
+    b = f"--boundary-LibPST-iamunique-{boundary}_-_-"
+    i = f"--boundary-LibPST-iamunique-{inner_boundary}_-_-"
+    calendar = f"""
+--{i}
+Content-Type: text/calendar; charset="utf-8"; name="i{ics}.ics"
+Content-Disposition: attachment; filename="i{ics}.ics"
+
+BEGIN:VCALENDAR
+PRODID:LibPST v0.6.76
+METHOD:REQUEST
+BEGIN:VEVENT
+DTSTAMP:{stamp}
+SUMMARY:Hearing
+END:VEVENT
+END:VCALENDAR
+""" if ics else ""
+    return f"""Status: RO
+From: "Pat Doe" <pat@example.com>
+Subject: Outer
+To: sam@example.com
+Date: Mon, 02 Mar 2026 15:00:00 +0000
+MIME-Version: 1.0
+Content-Type: multipart/mixed;
+	boundary="{b}"
+
+
+--{b}
+Content-Type: text/plain; charset="utf-8"
+
+Outer body
+--{b}
+Content-Type: message/rfc822
+
+>From "MAILER-DAEMON" Mon Mar  2 15:00:00 2026
+Status: RO
+From: "Ann Lee" <ann@example.com>
+Subject: Budget 3/4: final
+To: Bob Ray
+Date: Sun, 01 Mar 2026 15:00:00 +0000
+MIME-Version: 1.0
+Content-Type: multipart/mixed;
+	boundary="{i}"
+
+
+--{i}
+Content-Type: text/plain; charset="utf-8"
+
+Inner body
+--{i}
+Content-Type: text/plain
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename="inner.txt"
+
+aW5uZXIgZmlsZQ==
+{calendar}
+--{i}--
+
+
+--{b}--
+""".encode()
+
+
+def _parse_bytes(tmp_path, raw: bytes, name="1.eml"):
+    path = tmp_path / name
+    path.write_bytes(raw)
+    return parse_eml(path)
+
+
+def test_attached_email_is_an_attachment_followed_by_its_own_files(tmp_path):
+    model = _parse_bytes(tmp_path, _readpst_embedded(11, 22))
+    assert "Outer body" in model.body_html and "Inner body" not in model.body_html
+    email, inner_file = model.attachments
+    # A "/" in the subject would read as a file that came out of another.
+    assert email.filename == "Budget 3 4: final.eml" and email.content_type == "message/rfc822"
+    assert inner_file.filename == "Budget 3 4: final.eml/inner.txt" and inner_file.content == b"inner file"
+    # Converting the .eml has to find the headers behind readpst's mbox line.
+    inner = _parse_bytes(tmp_path, email.content, "inner.eml")
+    assert inner.subject == "Budget 3/4: final" and "ann@example.com" in inner.from_addr
+    assert "Inner body" in inner.body_html
+    assert [a.filename for a in inner.attachments] == ["inner.txt"]
+
+
+def test_attached_email_is_the_same_on_every_extraction(tmp_path):
+    # Random boundaries, .ics names and DTSTAMPs would break dedup, and the
+    # sha256 a triage decision was made on.
+    one = _parse_bytes(tmp_path, _readpst_embedded(11, 22, ics=5, stamp="20260601T000000Z"))
+    two = _parse_bytes(tmp_path, _readpst_embedded(987, 6543, ics=77, stamp="20261229T101112Z"))
+    assert [(a.filename, a.sha256) for a in one.attachments] == [(a.filename, a.sha256) for a in two.attachments]
+    assert [a.filename.rsplit("/", 1)[-1] for a in one.attachments] == [
+        "Budget 3 4: final.eml", "inner.txt", "Calendar item.ics"
+    ]
+
+
+def test_attached_email_keeps_its_bytes(tmp_path):
+    inner = make_message(subject="S" * 200, plain="Caf\u00e9", html=None)
+    outer = make_message(subject="Outer")
+    outer.add_attachment(inner)
+    (att,) = _parse_bytes(tmp_path, outer.as_bytes()).attachments
+    assert att.content.rstrip() == inner.as_bytes().rstrip()
+    assert len(att.filename) <= 104  # the subject, cut to a sane file name
+
+
+def test_named_and_nested_attached_emails(tmp_path):
+    deepest = make_message(subject="Deepest", attachments=[("d.txt", b"d")])
+    middle = make_message(subject="Middle")
+    middle.add_attachment(deepest)
+    outer = make_message(subject="Outer")
+    outer.add_attachment(middle, filename="saved.eml")
+    model = _parse_bytes(tmp_path, outer.as_bytes())
+    assert [a.filename for a in model.attachments] == [
+        "saved.eml", "saved.eml/Deepest.eml", "saved.eml/Deepest.eml/d.txt"
+    ]
+
+
+def test_deeply_nested_emails_stop_with_the_last_one_kept(tmp_path, caplog):
+    msg = make_message(subject="Bottom", attachments=[("b.txt", b"b")])
+    for n in range(9):
+        outer = make_message(subject=f"Level {n}")
+        outer.add_attachment(msg)
+        msg = outer
+    with caplog.at_level("WARNING", logger="pst2pdf.parse"):
+        model = _parse_bytes(tmp_path, msg.as_bytes())
+    assert len(model.attachments) == parse.MAX_EMBEDDED_DEPTH + 1
+    assert "nest too deep" in caplog.text
+
+
+def test_unreadable_attached_email_does_not_lose_the_outer_message(tmp_path, caplog):
+    raw = _readpst_embedded(11, 22).replace(
+        b'Content-Type: text/plain; charset="utf-8"\n\nInner body', b"Content-Type: text/plain; charset=idna\n\n\xff\xfe..Inner"
+    )
+    model = _parse_bytes(tmp_path, raw)
+    assert "Outer body" in model.body_html
+    assert model.attachments[0].content_type == "message/rfc822" and b"Inner" in model.attachments[0].content
+
+
+# --- recipients as Outlook lists them -----------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("raw", "header", "people"),
+    [
+        ("Sam Roe; Ann Lee; Bob Ray", "Sam Roe, Ann Lee, Bob Ray", [("Sam Roe", ""), ("Ann Lee", ""), ("Bob Ray", "")]),
+        ("Doe, Jane; Roe, Sam", '"Doe, Jane", "Roe, Sam"', [("Doe, Jane", ""), ("Roe, Sam", "")]),
+        ("Doe, Jane", '"Doe, Jane"', [("Doe, Jane", "")]),
+        ("sam@x.test; Ann@x.test", "sam@x.test, Ann@x.test", [("", "sam@x.test"), ("", "ann@x.test")]),
+        ("Doe, Jane <J@x.test>; Ann Lee;", '"Doe, Jane" <J@x.test>, Ann Lee', [("Doe, Jane", "j@x.test"), ("Ann Lee", "")]),
+        ("=?utf-8?q?Zo=C3=AB_Roe?=; Ann Lee", "Zoë Roe, Ann Lee", [("Zoë Roe", ""), ("Ann Lee", "")]),
+        ("Sam Roe;\r\n Ann Lee", "Sam Roe, Ann Lee", [("Sam Roe", ""), ("Ann Lee", "")]),
+        # Ordinary mail headers are parsed as they were.
+        ('"Doe; Jane" <j@x.test>, Bob <b@x.test>', '"Doe; Jane" <j@x.test>, Bob <b@x.test>', [("Doe; Jane", "j@x.test"), ("Bob", "b@x.test")]),
+        ("undisclosed-recipients:;", "undisclosed-recipients:;", []),
+    ],
+)
+def test_no_recipient_is_dropped(tmp_path, raw, header, people):
+    """Only the first name of a semicolon list used to be kept."""
+    path = tmp_path / "1.eml"
+    path.write_bytes(f"From: Pat <pat@x.test>\r\nTo: {raw}\r\nCc: {raw}\r\nSubject: s\r\n\r\nhi\r\n".encode())
+    model = parse.parse_eml(path)
+    assert model.to_addrs == header and model.cc_addrs == header
+    assert [(p.name, p.address) for p in model.participants if p.address != "pat@x.test"] == people
+
+
+@pytest.mark.parametrize(
+    ("written", "name"),
+    [("report (1).docx", "report (1).docx"), ("Jane's [2], final.txt", "Jane's [2], final.txt"),
+     (r"say \"hi\" \\ x.txt", 'say "hi" \\ x.txt'), ("Zo\u00eb (1).txt", "Zo\u00eb (1).txt"), ("a/b.txt", "a_b.txt")],
+)
+def test_readpst_attachment_names_are_read_whole(tmp_path, written, name):
+    path = tmp_path / "1.eml"
+    path.write_bytes((
+        'Subject: s\nMIME-Version: 1.0\nContent-Type: multipart/mixed; boundary="b"\n\n--b\nContent-Type: text/plain\n\nhi\n--b\n'
+        "Content-Type: application/octet-stream\nContent-Transfer-Encoding: base64\n"
+        f"Content-Disposition: attachment; \n        filename*=utf-8''{written.replace(' ', '%20')};\n        filename=\"{written}\"\n\n"
+        "aGk=\n\n--b--\n"
+    ).encode())
+    (attachment,) = parse.parse_eml(path).attachments
+    assert attachment.filename == name and attachment.content == b"hi"
+
+
+def test_another_form_of_the_body_is_not_an_attachment(tmp_path):
+    path = tmp_path / "1.eml"
+    path.write_text(
+        'Subject: s\nMIME-Version: 1.0\nContent-Type: multipart/mixed; boundary="m"\n\n--m\nContent-Type: multipart/alternative; boundary="a"\n\n'
+        "--a\nContent-Type: text/plain\n\nplain\n--a\nContent-Type: text/html\n\n<p>html</p>\n--a--\n"
+        "--m\nContent-Type: image/png\nContent-ID: <not-used>\nContent-Disposition: inline\nContent-Transfer-Encoding: base64\n\niVBORw0KGgo=\n--m--\n"
+    )
+    model = parse.parse_eml(path)
+    assert "html" in model.body_html
+    assert [a.filename for a in model.attachments] == ["Unnamed attachment.png"]

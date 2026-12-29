@@ -361,9 +361,9 @@ def test_container_sheet(world):
 
 def test_range_text_collapses_single_page():
     spec = BatesSpec()
-    assert report._range_text(spec, PageRange(7, 7)) == "DOC-000007"
-    assert report._range_text(spec, PageRange(7, 9)) == "DOC-000007 to DOC-000009"
-    assert report._range_text(spec, None) == ""
+    assert report.page_range_text(spec, PageRange(7, 7)) == "DOC-000007"
+    assert report.page_range_text(spec, PageRange(7, 9)) == "DOC-000007 to DOC-000009"
+    assert report.page_range_text(spec, None) == ""
 
 
 # --- index ------------------------------------------------------------------
@@ -467,7 +467,7 @@ def test_start_here_contents(world):
     assert "manifest.json : a technical record of this run. Keep this file back." in text
     assert "Exceptions.pdf" not in text
     assert ("What you may release: only the redacted, sanitized copies of the volumes. Never release the word list, "
-            "the manifest, or an unsanitized volume.") in text
+            "the message list, the manifest, or an unsanitized volume.") in text
     # Plain sentences, no semicolons.
     assert "Messages: 4 in the volumes, of which 1 is a calendar item. The archive held 5. 1 was an extra copy of the same message or calendar item (exported from more than one mailbox or folder) and is shown once." in text
     assert "Attachments: 4. 2 were converted to pages. 1 was identical to an earlier one and is replaced by a note pointing to it. 1 could not be converted and is listed behind the index in Volume 01 of 01.pdf." in text
@@ -491,8 +491,7 @@ def test_start_here_contents(world):
     assert "Search & Redact" not in text and "Apply Redactions" not in text
     # No coverage section without premark, and nothing about a run's optional extras.
     assert "Redactions marked in advance" not in text
-    assert "DO NOT RELEASE" not in text
-    assert "Original attachments" not in text
+    assert "Pre-marked terms" not in text and "Original attachments" not in text
     assert "not fetched" not in text and "unformatted" not in text
 
 
@@ -506,7 +505,7 @@ def test_start_here_optional_sentences(world):
     assert "Pictures hosted on the web were not fetched and appear blank." in text
     assert "2 messages could not be laid out as sent and are shown as plain text, or as a header alone when even that failed." in text
     assert "past the edge of the page" not in text  # no off-page fallbacks in this run
-    assert "2 items were not messages (contacts or similar) and are not included." in text
+    assert "2 contacts are not in the volumes. The message list names them." in text
     assert "1 was a zip archive whose files are counted here as attachments of their own." in text
     assert "2 calendar items show no organizer or attendees, because none could be read from the archive." in text
     assert "followed by a list of the 2 items that could not be shown as pages" in text
@@ -533,7 +532,7 @@ def test_start_here_coverage_shows_categories_never_terms(world):
     assert "1 of the 2 terms was not found anywhere. Pre-marked terms - DO NOT RELEASE.txt says which." in text
     assert "Jane Doe" not in html and "Robert Doe" not in html
     assert "Pre-marked terms - DO NOT RELEASE.txt : the names and terms that were marked for redaction in advance" in text
-    assert "Never release the word list, the manifest, the file marked DO NOT RELEASE, or an unsanitized volume." in text
+    assert "Never release the word list, the message list, the manifest, the pre-marked terms, or an unsanitized volume." in text
 
 
 def test_start_here_accepts_runstats_and_objects(world):
@@ -655,9 +654,13 @@ def test_exceptions_reason_is_first_line_only(world):
 
 def test_exceptions_skip_containers_and_conversion_off(world):
     bundles, plan, opts = world
-    bundles[0].attachments[1].converted.status = "container"
+    conv = bundles[0].attachments[1].converted
+    conv.status, conv.reason = "container", ""
     assert report.list_exceptions(bundles, plan, opts) == []
-    bundles[0].attachments[1].converted.status = "placeholder"
+    conv.reason = "\n".join(f"{n}.txt: damaged, could not be read" for n in "abcde")  # files inside that could not be shown
+    (row,) = report.list_exceptions(bundles, plan, opts)
+    assert "a.txt: damaged" in row.reason and row.reason.endswith("and 2 more, listed on its page")
+    conv.status = "placeholder"
     assert report.list_exceptions(bundles, plan, sample_options(convert_attachments=False)) == []
 
 

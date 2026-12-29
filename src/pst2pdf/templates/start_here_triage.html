@@ -57,7 +57,7 @@
     <li><strong>Mark what is not to be produced.</strong> Type <strong>omit</strong> in the decision column
       and your reason in the note column. The note is printed, exactly as you write it, on the page where the
       attachment was and in the list of exceptions at the front of the production, so write it as you want a
-      requester to read it. Leave the decision blank for everything to be produced. For a report sent again
+      requester to read it. Leave the decision and the note blank for everything to be produced. A row with a note needs a decision too. For a report sent again
       and again, <strong>latest</strong> produces only the most recent copy.</li>
     <li><strong>Save and send it back.</strong> Save the index as a CSV file and send it back to whoever prepared this folder.
       Deleting or renaming files in the folder changes nothing: only the index does.</li>
@@ -66,6 +66,8 @@
   {%- include "_search.html" %}
 
   <h2>What this run found</h2>
+  {%- include "_source.html" %}
+  {%- include "_build.html" %}
   <p class="found">Messages: {{ counts.messages | thousands }}
     {%- if counts.messages_found and counts.messages_found != counts.messages %}
     ({{ counts.messages_found | thousands }} in the archive, {{ counts.duplicates_removed | thousands }}
@@ -73,7 +75,15 @@
     Order:
     {%- if order == "thread" %} grouped by conversation, oldest conversation first.
     {%- elif order == "chrono" %} by date, oldest first.
-    {%- else %} by mailbox folder, then by date.{% endif %}</p>
+    {%- else %} by mailbox folder, then by date.{% endif %}
+    {%- include "_other_items.html" %}
+    {%- if counts.messages_missing %} <strong>{{ counts.messages_missing | thousands }} item{{ " is" if counts.messages_missing == 1 else "s are" }}
+    not here because {{ "it" if counts.messages_missing == 1 else "they" }} could not be read or shown.</strong>
+    The message list of a production run names {{ "it" if counts.messages_missing == 1 else "them" }}.{% endif %}
+    {%- if counts.skipped_non_mail %} {{ counts.skipped_non_mail | thousands }} contact{{ " is" if counts.skipped_non_mail == 1 else "s are" }} not included.{% endif %}</p>
+  {%- include "_shortage.html" %}
+  {%- include "_unchecked.html" %}
+  {%- include "_unmatched.html" %}
   <p class="found">Attachments: {{ counts.attachments | thousands }} attached, {{ files | thousands }} different
     file{{ "" if files == 1 else "s" }} in the folder.
     {%- if counts.attachments_containers %} {{ counts.attachments_containers | thousands }}

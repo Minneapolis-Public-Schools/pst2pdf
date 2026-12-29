@@ -43,7 +43,7 @@ _OPTIONAL = 2  # _RECIPIENT_TYPE: 1 required, 2 optional, 3 a room or other reso
 # created it on their behalf, which is the same person unless a delegate did.
 _ORGANIZER_PROPS = ((0x0042, 0x5D02, 0x0065), (0x0C1A, 0x5D01, 0x0C1F))
 
-_NORMAL_MESSAGE = 0x04  # node type: the low five bits of a node ID
+_NORMAL_MESSAGE, _ATTACHMENT = 0x04, 0x05  # node types: the low five bits of a node ID
 
 Person = tuple[str, str]  # (display name, address); either may be ""
 
@@ -57,64 +57,95 @@ class _Unsupported(ValueError):
     pass
 
 
-def _block_owners(fh) -> dict[int, set[int]]:
-    """{block ID: node IDs of the messages it belongs to} for the open .pst."""
-    header = fh.read(564)
-    if header[:4] != b"!BDN" or len(header) < 564:
-        raise _Unsupported("not a .pst file")
-    version = struct.unpack_from("<H", header, 10)[0]
-    if version == 23:  # Unicode, Outlook 2003 and later
-        nodes_at, blocks_at = struct.unpack_from("<Q", header, 224)[0], struct.unpack_from("<Q", header, 240)[0]
-        counts_at, branch, node, block = 488, "<QQQ", "<QQQ", "<QQH"
-        entries_at, leaf, inner = 8, "<QQQ", "<QQ"
-    elif version in (14, 15):  # ANSI
-        nodes_at, blocks_at = struct.unpack_from("<I", header, 188)[0], struct.unpack_from("<I", header, 196)[0]
-        counts_at, branch, node, block = 496, "<III", "<III", "<IIH"
-        entries_at, leaf, inner = 4, "<III", "<II"
-    else:
-        raise _Unsupported(f".pst format version {version}")
+class _Index:
+    """The two B-trees of the open .pst: its nodes and its blocks."""
 
-    def read(offset: int, size: int) -> bytes:
-        fh.seek(offset)
-        return fh.read(size)
+    def __init__(self, fh):
+        self._fh = fh
+        header = fh.read(564)
+        if header[:4] != b"!BDN" or len(header) < 564:
+            raise _Unsupported("not a .pst file")
+        version = struct.unpack_from("<H", header, 10)[0]
+        if version == 23:  # Unicode, Outlook 2003 and later
+            nodes_at, blocks_at = struct.unpack_from("<Q", header, 224)[0], struct.unpack_from("<Q", header, 240)[0]
+            counts_at, branch, node, block = 488, "<QQQ", "<QQQI", "<QQH"
+            entries_at, leaf, inner = 8, "<QQQ", "<QQ"
+        elif version in (14, 15):  # ANSI
+            nodes_at, blocks_at = struct.unpack_from("<I", header, 188)[0], struct.unpack_from("<I", header, 196)[0]
+            counts_at, branch, node, block = 496, "<III", "<IIII", "<IIH"
+            entries_at, leaf, inner = 4, "<III", "<II"
+        else:
+            raise _Unsupported(f".pst format version {version}")
+        self._counts_at, self._branch = counts_at, branch
+        self._nodes, self._blocks = (nodes_at, node), (blocks_at, block)
+        self._entries_at, self._leaf, self._inner = entries_at, leaf, inner
+        # The lowest bit of a block ID is reserved and not part of it.
+        self._at = {bid & ~1: (offset, size) for bid, offset, size in self._tree(*self._blocks)}
 
-    def tree(offset: int, fmt: str, below: int = 256):
-        page = read(offset, 512)
-        count, _, size, level = page[counts_at : counts_at + 4]
+    def _read(self, offset: int, size: int) -> bytes:
+        self._fh.seek(offset)
+        return self._fh.read(size)
+
+    def _tree(self, offset: int, fmt: str, below: int = 256):
+        page = self._read(offset, 512)
+        count, _, size, level = page[self._counts_at : self._counts_at + 4]
         if level >= below:  # levels only go down; a crafted file could loop
             raise _Unsupported("damaged index")
         for i in range(count):
             if level:
-                yield from tree(struct.unpack_from(branch, page, i * size)[2], fmt, level)
+                yield from self._tree(struct.unpack_from(self._branch, page, i * size)[2], fmt, level)
             else:
                 yield struct.unpack_from(fmt, page, i * size)
 
-    # The lowest bit of a block ID is reserved and not part of it.
-    blocks = {bid & ~1: (offset, size) for bid, offset, size in tree(blocks_at, block)}
+    def nodes(self):
+        """(node ID, data block ID, subnode block ID, parent node ID)."""
+        for nid, data, sub, parent in self._tree(*self._nodes):
+            yield nid & 0xFFFFFFFF, data, sub, parent
 
-    def subnode_blocks(bid: int, below: int = 2):
-        if not bid & ~1 or bid & ~1 not in blocks:
+    def subnodes(self, bid: int, below: int = 2):
+        """(node ID, data block ID) of everything kept under one item."""
+        if not bid & ~1 or bid & ~1 not in self._at:
             return
-        data = read(*blocks[bid & ~1])
+        data = self._read(*self._at[bid & ~1])
         kind, level, count = struct.unpack_from("<BBH", data)
         if kind != 2 or level >= below:
             raise _Unsupported("damaged subnode block")
-        fmt = inner if level else leaf
+        fmt = self._inner if level else self._leaf
         for i in range(count):
-            entry = struct.unpack_from(fmt, data, entries_at + i * struct.calcsize(fmt))
+            entry = struct.unpack_from(fmt, data, self._entries_at + i * struct.calcsize(fmt))
             if level:
-                yield from subnode_blocks(entry[1], level)
+                yield from self.subnodes(entry[1], level)
             else:
-                yield entry[1]
+                yield entry[0] & 0xFFFFFFFF, entry[1]
 
+
+def message_nodes(fh) -> dict[int, tuple[int, int]]:
+    """{node ID: (its folder's node ID, how many attachments it has)} for every
+    message, note, task or other item in a folder of the open .pst. Outlook's
+    hidden settings items are of another node type and not among them."""
+    index = _Index(fh)
+    out = {}
+    for nid, _, sub_bid, parent in index.nodes():
+        if nid & 0x1F != _NORMAL_MESSAGE:
+            continue
+        try:
+            attached = sum(1 for sub, _ in index.subnodes(sub_bid) if sub & 0x1F == _ATTACHMENT)
+        except (_Unsupported, struct.error):
+            attached = 0
+        out[nid] = (parent, attached)
+    return out
+
+
+def _block_owners(fh) -> dict[int, set[int]]:
+    """{block ID: node IDs of the messages it belongs to} for the open .pst."""
+    index = _Index(fh)
     owners: dict[int, set[int]] = {}
-    for nid, data_bid, sub_bid in tree(nodes_at, node):
-        nid &= 0xFFFFFFFF
+    for nid, data_bid, sub_bid, _ in index.nodes():
         if nid & 0x1F != _NORMAL_MESSAGE:
             continue
         owned = [data_bid]
         try:
-            owned.extend(subnode_blocks(sub_bid))
+            owned.extend(bid for _, bid in index.subnodes(sub_bid))
         except (_Unsupported, struct.error):
             log.debug("item %#x: subnodes could not be read", nid)
         for bid in owned:

@@ -28,11 +28,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from . import __version__, decisions, natives, render, searchreport, survey
+from . import __version__, build, decisions, natives, render, searchreport, survey
 from .model import AppendixItem, AttachmentEntry, MessageBundle, NativeFile, Options, PageRange, Plan, Volume
 
 START_HERE_NAME = "00 START HERE.pdf"
 MANIFEST_NAME = "manifest.json"
+MESSAGE_LIST_NAME = "Message list - DO NOT RELEASE.csv"  # messagelist.py writes it
 WORDLIST_NAME = "Redaction word list.txt"
 NATIVES_DIR_NAME = natives.NATIVES_DIR_NAME
 PREMARK_DETAIL_NAME = "Pre-marked terms - DO NOT RELEASE.txt"
@@ -76,6 +77,14 @@ class RunStats:
     native_bytes: int = 0  # --triage: their total size
     attachments_appendix: int = 0  # slots whose pages are in the appendix volumes (--appendix-over), a pointer page in their place
     appendix_items: int = 0  # distinct items in the appendix volumes
+    attachments_containers_partial: int = 0  # of those, zips with files inside that could not be shown
+    uncleaned: list[str] = field(default_factory=list)  # attachments whose pages may hold something unseen, described
+    shortages: list[str] = field(default_factory=list)  # items the computer had too little memory or disk space for, described
+    messages_missing: int = 0  # items that could not be read or shown; the message list has a row for each
+    decisions_unmatched: list[str] = field(default_factory=list)  # --decisions: rows that matched no attachment, described
+    decisions_undecided: list[str] = field(default_factory=list)  # survey and triage: rows with a note and no decision
+    archive_checked: bool = True  # False: recover.py could not compare what was extracted with the archive's own index
+    other_items: int = 0  # in the volumes, after dedup: tasks, notes and other items recover.py read
     skipped_non_mail: int = 0
     rtf_fallbacks: int = 0
     render_fallbacks: int = 0  # messages shown unformatted or header-only because rendering failed
@@ -239,7 +248,7 @@ def _names(header: str, limit: int | None = None) -> str:
     return ", ".join(people)
 
 
-def _range_text(spec, rng: PageRange | None) -> str:
+def page_range_text(spec, rng: PageRange | None) -> str:
     if rng is None:
         return ""
     if rng.start == rng.end:
@@ -430,7 +439,7 @@ def build_crossref_html(
         msg=_message_ref(bundle),
         first=_message_ref(first_bundle),
         bates=options.stamp_bates,
-        first_range=_range_text(options.bates, first_range) if options.stamp_bates else "",
+        first_range=page_range_text(options.bates, first_range) if options.stamp_bates else "",
         first_volume=volume_name(plan, first_range.start if first_range else None),
         request_id=options.request_id,
     )
@@ -486,7 +495,7 @@ def build_appendix_pointer_html(
         pages=_pages_phrase(item.converted.page_count) if item.converted.page_count else "",
         messages=len(_carrier_messages(item.carriers)),
         bates=options.stamp_bates,
-        item_range=_range_text(options.bates, rng) if options.stamp_bates else "",
+        item_range=page_range_text(options.bates, rng) if options.stamp_bates else "",
         volume=appendix_volume_name(plan, item.number),
         over=options.appendix_over or 0,
         request_id=options.request_id,
@@ -603,7 +612,7 @@ def _appendix_volume_rows(plan: Plan, options: Options) -> list[dict[str, Any]]:
     return [
         {
             "name": Path(v.path).name[: -len(".pdf")],
-            "range": _range_text(options.bates, v.bates),
+            "range": page_range_text(options.bates, v.bates),
             "pages": v.page_count or (v.bates.end - v.bates.start + 1),
             "first_item": v.first_seq,
             "last_item": v.last_seq,
@@ -648,7 +657,7 @@ def _volume_rows(plan: Plan, options: Options) -> list[dict[str, Any]]:
                 "number": v.number,
                 "total": v.total,
                 "name": Path(v.path).stem,
-                "range": _range_text(options.bates, v.bates),
+                "range": page_range_text(options.bates, v.bates),
                 "pages": v.page_count or (v.bates.end - v.bates.start + 1),
                 "first_seq": v.first_seq,
                 "last_seq": v.last_seq,
@@ -718,7 +727,7 @@ def build_index_html(
         volume_count=len(plan.volumes),
         page_count=(overall.end - overall.start + 1) if overall else 0,
         bates=options.stamp_bates,
-        overall_range=_range_text(options.bates, overall),
+        overall_range=page_range_text(options.bates, overall),
         volumes=_volume_rows(plan, options),
         rows=_index_rows(bundles, plan, options),
         common_folder=folder,
@@ -886,6 +895,14 @@ def _counts(stats: RunStats, plan: Plan | None, options: Options) -> dict[str, A
         "attachments_containers": stats.attachments_containers,
         "attachments_appendix": stats.attachments_appendix,
         "appendix_items": stats.appendix_items,
+        "attachments_containers_partial": stats.attachments_containers_partial,
+        "shortages": list(stats.shortages or []),
+        "uncleaned": list(stats.uncleaned or []),
+        "messages_missing": stats.messages_missing,
+        "archive_checked": stats.archive_checked,
+        "decisions_unmatched": list(stats.decisions_unmatched or []),
+        "decisions_undecided": list(stats.decisions_undecided or []),
+        "other_items": stats.other_items,
         "skipped_non_mail": stats.skipped_non_mail,
         "rtf_fallbacks": stats.rtf_fallbacks,
         "render_fallbacks": stats.render_fallbacks,
@@ -894,7 +911,7 @@ def _counts(stats: RunStats, plan: Plan | None, options: Options) -> dict[str, A
         "blocked_urls": stats.blocked_urls,
         "volumes": len(plan.volumes) if plan else 0,
         "pages": pages,
-        "range": _range_text(options.bates, overall) if options.stamp_bates else "",
+        "range": page_range_text(options.bates, overall) if options.stamp_bates else "",
         "example_label": options.bates.label(overall.start if overall else options.bates.start),
     }
 
@@ -906,6 +923,7 @@ def build_start_here_html(options: Options, stats: Any, plan: Plan | None) -> st
     counts = _counts(st, plan, options)
     exceptions_listed = (
         (counts["attachments_exceptions"] if options.convert_attachments else 0)
+        + counts["attachments_containers_partial"]
         + counts["attachments_withheld"]
         + counts["attachments_omitted"]
         + counts["render_failures"]
@@ -920,6 +938,10 @@ def build_start_here_html(options: Options, stats: Any, plan: Plan | None) -> st
         first_volume=volumes[0]["name"] + ".pdf" if volumes else "Volume 01 of 01.pdf",
         wordlist_name=WORDLIST_NAME,
         manifest_name=MANIFEST_NAME,
+        message_list_name=MESSAGE_LIST_NAME,
+        source=survey.source_context(options),
+        build=build.describe(),
+        build_summary=build.summary(),
         premark_detail_name=PREMARK_DETAIL_NAME,
         natives_dir=NATIVES_DIR_NAME,
         keep_natives=options.keep_natives,
@@ -964,6 +986,9 @@ def build_start_here_triage_html(options: Options, stats: Any, plan: Plan | None
             for t, (n, b) in sorted(by_type.items(), key=lambda kv: (-kv[1][0], kv[0]))
         ],
         decisions=bool(options.decisions_file),
+        source=survey.source_context(options),
+        build=build.describe(),
+        build_summary=build.summary(),
         order=options.order,
         search=searchreport.context(options.search_report),
     )
@@ -979,6 +1004,28 @@ def write_start_here(
     else:
         html = build_start_here_html(options, stats, plan)
     render.render_checked(html, out)
+    return out
+
+
+def describe_flaws(bundles: list[MessageBundle], plan: Plan | None, options: Options) -> list[str]:
+    """One line per attachment that could not be cleaned completely, with
+    where its pages are. For the pages that are kept back only."""
+    out = []
+    seen: set[str] = set()
+    for b in sorted(bundles, key=lambda x: x.seq):
+        for e in b.attachments:
+            if e.converted is None or not e.converted.flaws or e.sha256 in seen:
+                continue
+            seen.add(e.sha256)
+            where = f"message {b.seq}"
+            if plan is not None:
+                item = plan.appendix_ranges.get(e.appendix_item) if e.appendix_item is not None else None
+                rng = item or plan.attachment_ranges.get((b.seq, e.index))
+                name = appendix_volume_name(plan, e.appendix_item) if item else volume_name(plan, rng.start if rng else None)
+                where += f", {name}"
+                if options.stamp_bates and rng:
+                    where += f", {page_range_text(options.bates, rng)}"
+            out.append(f"“{e.filename or 'no name'}” ({where}): {e.converted.flaws}")
     return out
 
 
@@ -1016,7 +1063,8 @@ def list_exceptions(
     """Every attachment that got a placeholder instead of pages, and every
     message whose body could not be rendered at all, in seq order.
 
-    Zip containers (their files follow as attachments) are not exceptions.
+    A zip container (its files follow as attachments) is one only when a file
+    inside it could not be shown.
     When attachment conversion was turned off for the run, no attachment is
     an exception either: START HERE says so instead.
     """
@@ -1046,7 +1094,8 @@ def list_exceptions(
             )
         for e in b.attachments:
             status = e.converted.status if e.converted is not None else ""
-            if not (status == "withheld" or (status == "placeholder" and options.convert_attachments)):
+            partial = _missing_inside(e.converted) if status == "container" else ""
+            if not (partial or status == "withheld" or (status == "placeholder" and options.convert_attachments)):
                 continue
             rng = plan.attachment_ranges.get((b.seq, e.index)) if plan else None
             rows.append(
@@ -1057,7 +1106,7 @@ def list_exceptions(
                     size=e.size,
                     sha256=e.sha256,
                     content_type=e.content_type,
-                    reason=_first_line(e.converted.summary or e.converted.reason) or "unsupported file type",
+                    reason=partial or _first_line(e.converted.summary or e.converted.reason) or "unsupported file type",
                     bates=options.bates.label(rng.start) if rng else "",
                     volume=volume_name(plan, rng.start if rng else None),
                     date=b.model.date,
@@ -1067,6 +1116,15 @@ def list_exceptions(
                 )
             )
     return rows
+
+
+def _missing_inside(conv: ConvertedAttachment, limit: int = 3) -> str:
+    """What an expanded zip's exceptions row says of the files not shown."""
+    lines = [line.strip() for line in conv.reason.splitlines() if line.strip()]
+    if not lines:
+        return ""
+    more = f"; and {len(lines) - limit} more, listed on its page" if len(lines) > limit else ""
+    return "not everything inside this zip archive could be shown: " + "; ".join(lines[:limit]) + more
 
 
 def group_withheld(rows: list[ExceptionRow]) -> list[ExceptionRow]:
@@ -1268,14 +1326,17 @@ def write_manifest(
     opts = _jsonable(options)
     opts["terms_file"] = bool(options.terms_file)
     opts["decisions_file"] = bool(options.decisions_file)
+    opts.pop("source", None)  # in its own block
     opts["search_report"] = bool(options.search_report)  # the report itself goes in its own block
     doc = {
         "pst2pdf_version": __version__,
+        "build": build.describe(),
         "manifest_version": 2,
         "request_id": options.request_id,
         "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "started": st.started.isoformat() if st.started else None,
         "finished": st.finished.isoformat() if st.finished else None,
+        "source": _jsonable(options.source),
         "counts": counts,
         "bates": {
             "stamped": options.stamp_bates,  # false: planned but never printed on the page

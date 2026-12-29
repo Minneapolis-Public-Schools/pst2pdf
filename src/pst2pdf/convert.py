@@ -31,16 +31,16 @@ import subprocess
 import sys
 import tempfile
 import threading
-import warnings
 import zipfile
 from collections.abc import Callable, Iterable
 from concurrent.futures import Future, ProcessPoolExecutor, ThreadPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
 from datetime import datetime
 from email.utils import parsedate_to_datetime
 from html import escape
 from pathlib import Path
 
-from . import textpdf
+from . import confine, pdfclean, pdfnotes, presentation, resources, savedvalues, spreadsheet, textpdf, worddoc
 from .model import Attachment, ConvertedAttachment, MessageModel, Options
 
 try:  # POSIX only, and imported here so the fork hook never has to (see below)
@@ -55,7 +55,6 @@ __all__ = [
     "detect",
     "sanitize_pdf",
     "pdf_page_count",
-    "prepare_spreadsheet",
     "SANITIZE_EXCLUDED_KEYS",
     "PAGE_ALLOWED_KEYS",
 ]
@@ -70,10 +69,12 @@ __all__ = [
 #:
 #: /AA page actions, /AF associated files (their EmbeddedFile streams would
 #: otherwise survive), /Metadata XMP packets, /PieceInfo vendor private data,
-#: /Thumb thumbnails, /B article beads, /StructParents structure-tree links,
-#: /OC optional-content membership.
+#: /Thumb thumbnails, /StructParents structure-tree links, /OC
+#: optional-content membership. Not /B, a page's article beads, which
+#: ``sanitize_pdf`` drops from the page alone: anywhere else it is a name the
+#: file chose, and a font or picture called /B went missing from its page.
 SANITIZE_EXCLUDED_KEYS: tuple[str, ...] = (
-    "/AA", "/AF", "/Metadata", "/PieceInfo", "/Thumb", "/B", "/StructParents", "/OC",
+    "/AA", "/AF", "/Metadata", "/PieceInfo", "/Thumb", "/StructParents", "/OC",
 )
 
 #: The only keys a sanitized page dictionary may carry. Anything else,
@@ -332,30 +333,28 @@ def pdf_page_count(path: Path) -> int:
     return len(PdfReader(str(path)).pages)
 
 
-def _flatten_widgets(writer, page) -> int:
-    """Draw each visible form widget's normal appearance into the page content.
+def _flatten_annotations(writer, page) -> set[int]:
+    """Draw the normal appearance of each visible form widget, note, stamp and
+    other markup into the page content.
 
     Follows the PDF 1.7 appearance-stream algorithm (12.5.5): the form
     XObject's BBox, transformed by its Matrix, is fitted to the annotation
     Rect. A synthetic page carrying the appearance stream is merged in with
     pypdf's public page-merge API, so no private writer internals are used.
-    Returns how many widgets were flattened. Widgets without an appearance
-    stream (or hidden ones) are simply dropped by the caller.
+    Returns the positions of those drawn. The caller drops the rest, which
+    are hidden or have no appearance stream, and :mod:`pdfnotes` lists them.
     """
     from pypdf import PageObject, Transformation
     from pypdf.generic import ArrayObject, ContentStream, DictionaryObject, NameObject
 
     annots = page.get("/Annots")
     if not annots:
-        return 0
-    flattened = 0
-    for ref in list(annots):
+        return set()
+    flattened: set[int] = set()
+    for at, ref in enumerate(list(annots.get_object())):
         try:
             annot = ref.get_object()
-            if annot.get("/Subtype") != "/Widget":
-                continue
-            flags = int(annot.get("/F", 0))
-            if flags & 2 or flags & 32:  # Hidden, NoView
+            if annot.get("/Subtype") in pdfnotes.SILENT or pdfnotes.hidden(annot):
                 continue
             ap = annot.get("/AP")
             if not ap:
@@ -391,11 +390,21 @@ def _flatten_widgets(writer, page) -> int:
                 synth[NameObject("/Resources")] = resources.get_object()
             else:
                 synth[NameObject("/Resources")] = DictionaryObject()
-            synth.replace_contents(ContentStream(normal, writer))
+            look = ContentStream(normal, writer)
+            if annot.get("/Subtype") == "/Highlight":
+                # A viewer lets the text show through a highlight, whatever its
+                # appearance says. Drawn as it is, it can cover the words.
+                resources = DictionaryObject(synth["/Resources"])
+                states = DictionaryObject(resources["/ExtGState"].get_object() if "/ExtGState" in resources else {})
+                states[NameObject("/P2PMultiply")] = DictionaryObject({NameObject("/BM"): NameObject("/Multiply")})
+                resources[NameObject("/ExtGState")] = states
+                synth[NameObject("/Resources")] = resources
+                look.set_data(b"/P2PMultiply gs\n" + look.get_data())
+            synth.replace_contents(look)
             page.merge_transformed_page(synth, ctm, over=True)
-            flattened += 1
-        except Exception as exc:  # one bad widget must not sink the page
-            log.debug("widget flatten skipped: %s", exc)
+            flattened.add(at)
+        except Exception as exc:  # one bad annotation must not sink the page
+            log.debug("annotation not drawn: %s", exc)
     return flattened
 
 
@@ -405,7 +414,7 @@ def _num(value: float):
     return NumberObject(int(value)) if float(value).is_integer() else FloatObject(value)
 
 
-def sanitize_pdf(content: bytes, out_path: Path) -> dict[str, int]:
+def sanitize_pdf(content: bytes, out_path: Path, crop_images: bool = False, notes: list[str] | None = None) -> dict[str, int]:
     """Rebuild *content* page by page at *out_path* without active content.
 
     Only page objects are copied into a fresh writer, so document-level
@@ -413,10 +422,12 @@ def sanitize_pdf(content: bytes, out_path: Path) -> dict[str, int]:
     never make it across. Page-level channels go too: the keys in
     :data:`SANITIZE_EXCLUDED_KEYS` are excluded recursively (so associated
     files, XMP on pages and on image XObjects, PieceInfo and thumbnails never
-    reach the writer), form widgets are flattened where they carry an
-    appearance stream, every remaining annotation (links, notes, file
-    attachments, widgets) is removed, and finally each page dictionary is
+    reach the writer), form widgets, notes, stamps and markup are flattened
+    where they carry an appearance stream, every annotation is then removed
+    (*notes* receives what the page does not show of them), and finally each page dictionary is
     reduced to :data:`PAGE_ALLOWED_KEYS` so unknown vendor keys cannot pass.
+    :mod:`pdfclean` then takes out what the pages carry and do not show
+    (*crop_images*: the cropped-off parts of pictures too).
     Raises :class:`_Placeholder` for a PDF that needs a password.
     """
     from pypdf import PdfReader, PdfWriter
@@ -436,20 +447,29 @@ def sanitize_pdf(content: bytes, out_path: Path) -> dict[str, int]:
 
     stats = {"pages": 0, "flattened": 0, "annotations": 0}
     writer = PdfWriter()
-    for src in reader.pages:
+    for number, src in enumerate(reader.pages, start=1):
+        src.pop("/B", None)
         page = writer.add_page(src, excluded_keys=SANITIZE_EXCLUDED_KEYS)
         annots = page.get("/Annots")
         if annots is not None:
             annots = annots.get_object()
         if annots:
             stats["annotations"] += len(annots)
-            stats["flattened"] += _flatten_widgets(writer, page)
+            drawn = _flatten_annotations(writer, page)
+            stats["flattened"] += len(drawn)
+            if notes is not None:
+                notes += pdfnotes.collect(number, annots, drawn)
         stats["pages"] += 1
+    if notes is not None:
+        notes += pdfnotes.attached_files(reader)
     writer.remove_annotations(subtypes=None)
     for page in writer.pages:
         for key in list(page.keys()):
             if key not in PAGE_ALLOWED_KEYS:
                 del page[key]
+    stats.update(pdfclean.clean(writer, crop_images))
+    # What was dropped is still in the writer until it is told to let go.
+    writer.compress_identical_objects(remove_duplicates=False, remove_unreferenced=True)
     writer.add_metadata({"/Producer": "pst2pdf"})
     with out_path.open("wb") as fh:
         writer.write(fh)
@@ -552,10 +572,17 @@ class Converter:
         self._render_lock = threading.Lock()
         self._render_pool: ProcessPoolExecutor | None = None
         self._render_pool_lock = threading.Lock()
+        self._alone = False  # one job at a time, each in a process of its own (retry)
+        self._now = threading.local()  # .flaws: what the file this thread converts may still hold unseen
         self._cache_lock = threading.Lock()
         self._cache: dict[str, Future[ConvertedAttachment]] = {}
         self.blocked_urls = 0  # remote resources refused while laying out HTML attachments
         self.soffice = shutil.which("soffice") or shutil.which("libreoffice")
+        # A document can name other files for LibreOffice to read. It must not
+        # be able to reach the other messages (confine.py).
+        self._confine = confine.abi() > 0
+        if self.soffice and not self._confine:
+            log.warning("this system cannot confine LibreOffice to its own files; use the Docker image for real archives")
 
     # -- public API -------------------------------------------------------
 
@@ -578,6 +605,19 @@ class Converter:
         futures = [self.submit(a) for a in attachments]
         return [f.result() for f in futures]
 
+    def retry(self, attachment: Attachment) -> ConvertedAttachment:
+        """Convert again a file there was too little memory or disk space for.
+        Only once every other conversion is done: this one then has the
+        computer to itself, and if it is killed nothing else is."""
+        self._alone = True
+        self._drop_render_pool(self._render_pool)
+        result = self._convert_uncached(attachment, attachment.sha256)
+        with self._cache_lock:
+            fut: Future[ConvertedAttachment] = Future()
+            fut.set_result(result)
+            self._cache[attachment.sha256] = fut
+        return result
+
     def close(self) -> None:
         self._pool.shutdown(wait=True)
         if self._render_pool is not None:
@@ -595,17 +635,32 @@ class Converter:
         if not self._pooled():
             with self._render_lock:
                 return fn(*args)
+        # Not fork: the parent is multi-threaded by now (converter
+        # threads, LibreOffice waits), and a forked child can inherit
+        # a lock some other thread held. forkserver forks from a clean
+        # single-threaded server.
+        method = "forkserver" if "forkserver" in multiprocessing.get_all_start_methods() else "spawn"
+        context = multiprocessing.get_context(method)
+        if self._alone:
+            return resources.alone(fn, *args, context=context)
         with self._render_pool_lock:
             if self._render_pool is None:
-                # Not fork: the parent is multi-threaded by now (converter
-                # threads, LibreOffice waits), and a forked child can inherit
-                # a lock some other thread held. forkserver forks from a clean
-                # single-threaded server.
-                method = "forkserver" if "forkserver" in multiprocessing.get_all_start_methods() else "spawn"
-                self._render_pool = ProcessPoolExecutor(
-                    max_workers=self.jobs, mp_context=multiprocessing.get_context(method)
-                )
-        return self._render_pool.submit(fn, *args).result()
+                self._render_pool = ProcessPoolExecutor(max_workers=self.jobs, mp_context=context)
+            pool = self._render_pool
+        try:
+            return pool.submit(fn, *args).result()
+        except BrokenProcessPool:
+            # A worker was killed, and every job the pool held failed with it.
+            # The next ones get a new pool, and these are done again (retry).
+            self._drop_render_pool(pool)
+            raise
+
+    def _drop_render_pool(self, pool: ProcessPoolExecutor | None) -> None:
+        with self._render_pool_lock:
+            if pool is None or self._render_pool is not pool:
+                return
+            self._render_pool = None
+        pool.shutdown(wait=False)
 
     def _weasyprint(self, html: str, out: Path, name: str = "") -> Path:
         from . import render
@@ -614,6 +669,8 @@ class Converter:
         with self._cache_lock:
             self.blocked_urls += result.blocked
             render.note_offpage(result, name or "attachment")
+        if result.offpage:
+            self._now.flaws.append("text or pictures past the edge of a page, where nobody sees them")
         return out
 
     def __enter__(self) -> Converter:
@@ -626,6 +683,7 @@ class Converter:
 
     def _convert_uncached(self, attachment: Attachment, digest: str) -> ConvertedAttachment:
         name = attachment.filename or "attachment"
+        flaws = self._now.flaws = []
         try:
             if attachment.size == 0:
                 raise _Placeholder("empty file (0 bytes)")
@@ -660,6 +718,10 @@ class Converter:
                 produced, method = produce(attachment, ext, tmp, method)
                 if produced != final:
                     shutil.move(str(produced), str(final))
+            except Exception as exc:  # asked before the finally below frees any space
+                if not resources.kind(exc) and resources.disk_is_full(self.work_dir):
+                    raise resources.Shortage(resources.DISK) from exc
+                raise
             finally:
                 shutil.rmtree(tmp, ignore_errors=True)
             pages = pdf_page_count(final)
@@ -672,11 +734,16 @@ class Converter:
                 raise _Placeholder(f"{pages:,} pages, more than the {max_pages:,}-page limit")
             status = "passthrough" if method == "pdf" else "converted"
             log.debug("%s: %s via %s, %d page(s)", name, status, method, pages)
-            return ConvertedAttachment(attachment, status, method, final, pages)
+            return ConvertedAttachment(attachment, status, method, final, pages, flaws="; ".join(dict.fromkeys(flaws)))
         except _Placeholder as exc:
             log.info("%s: placeholder: %s", name, str(exc).splitlines()[0])
             return ConvertedAttachment(attachment, "placeholder", "none", None, 0, str(exc))
         except Exception as exc:  # noqa: BLE001 - anything else becomes a placeholder
+            short = resources.kind(exc)
+            if short:
+                log.info("%s: ran out of %s: %s: %s", name, short, type(exc).__name__, exc)
+                (self.out_dir / f"{digest}.pdf").unlink(missing_ok=True)  # it can be half written
+                return ConvertedAttachment(attachment, "placeholder", "none", None, 0, resources.REASONS[short], shortage=short)
             log.warning("%s: conversion failed: %s: %s", name, type(exc).__name__, exc)
             reason = f"conversion failed ({type(exc).__name__}: {str(exc)[:200]})"
             return ConvertedAttachment(attachment, "placeholder", "none", None, 0, reason)
@@ -686,20 +753,123 @@ class Converter:
     def _via_soffice(self, att: Attachment, ext: str, tmp: Path, method: str) -> tuple[Path, str]:
         if not self.soffice:
             raise _Placeholder("LibreOffice not available")
-        content = att.content
-        if ext in _FIT_SPREADSHEET_EXTS:
-            fitted = prepare_spreadsheet(content, att.filename)
-            if fitted is not None:
-                content, ext = fitted, "xlsx"
-            else:
-                log.info("%s: could not pre-process the workbook, converting it as is", att.filename)
+        _write_profile(tmp / "profile")
         src = tmp / f"input.{ext}"
-        src.write_bytes(content)
-        profile = tmp / "profile"
-        _write_profile(profile)
-        out_dir = tmp / "out"
-        out_dir.mkdir()
-        cmd = self._soffice_command(src, out_dir, profile)
+        src.write_bytes(att.content)
+        prepared = None
+        if ext in spreadsheet.EXTS:
+            src, prepared = self._prepare_workbook(att, src, tmp)
+        deck = ext in presentation.EXTS
+        written = None
+        if ext in presentation.NATIVE_EXTS:
+            src.write_bytes(self._layout(presentation.freeze, src.read_bytes()))
+        if ext in worddoc.EXTS:
+            src, written = self._prepare_document(att, src, tmp)
+        produced = self._soffice(src, "pdf", tmp, presentation.PDF_FILTER if deck else "pdf")
+        # Office exports carry link annotations (and can carry attached files);
+        # the same pass-through hygiene as for PDF attachments applies.
+        clean = tmp / "clean.pdf"
+        self._now.flaws += _flaws(sanitize_pdf(produced.read_bytes(), clean, crop_images=True))
+        if ext in spreadsheet.EXTS:
+            if prepared is None:
+                log.info("%s: could not prepare the workbook, converting it as is", att.filename)
+                note = spreadsheet.UNCHECKED
+            else:
+                try:
+                    note = self._layout(spreadsheet.review, clean, prepared.cells, prepared.notes, prepared.recalculated)
+                except Exception as exc:  # noqa: BLE001 - the pages are fine, only unchecked
+                    if resources.kind(exc):
+                        raise
+                    log.warning("%s: could not compare the pages with the workbook: %s: %s", att.filename, type(exc).__name__, exc)
+                    note = spreadsheet.UNCHECKED
+            if note:
+                clean = self._add_pages(clean, note, tmp)
+        elif ext in worddoc.EXTS:
+            note = worddoc.UNCHECKED if written is None else worddoc.supplement(written)
+            if note:
+                clean = self._add_pages(clean, note, tmp)
+        elif deck:
+            slides = self._read_deck(att, src, tmp)
+            dates = ext in ("ppt", "pps") and presentation.ppt_has_dates(att.content)
+            note = presentation.UNCHECKED if slides is None else presentation.supplement(slides, pdf_page_count(clean), dates)
+            if note:
+                clean = self._add_pages(clean, note, tmp)
+        return clean, method
+
+    def _prepare_document(self, att: Attachment, src: Path, tmp: Path) -> tuple[Path, worddoc.Document | None]:
+        """The document to print, with its saved dates where that is possible,
+        and what its pages do not show; or None when it cannot be read."""
+        native = src.suffix[1:] in worddoc.NATIVE_EXTS
+        try:
+            source = src if native else self._soffice(src, "docx", tmp)
+            document = self._layout(worddoc.prepare, source.read_bytes())
+        except _Placeholder as exc:
+            log.info("%s: could not read the comments: %s", att.filename, exc)
+            return src, None
+        if document is not None and native and document.content:
+            src.write_bytes(document.content)
+        elif document is not None and not native and document.dated:
+            # The pages come from the original, where these are worked out again.
+            document.recalculated = True
+        return src, document
+
+    def _read_deck(self, att: Attachment, src: Path, tmp: Path) -> list[presentation.Slide] | None:
+        """The notes, comments and hidden slides, or None when they cannot be read."""
+        try:
+            if src.suffix[1:] not in presentation.NATIVE_EXTS:
+                src = self._soffice(src, "pptx", tmp)
+            return self._layout(presentation.read, src.read_bytes())
+        except _Placeholder as exc:
+            log.info("%s: could not read the notes: %s", att.filename, exc)
+            return None
+
+    def _prepare_workbook(self, att: Attachment, src: Path, tmp: Path) -> tuple[Path, spreadsheet.Prepared | None]:
+        """The workbook with everything in it made to print, and what its
+        pages must show; or *src* as it is and None."""
+        ready = src
+        try:
+            rewritten = src.suffix[1:] not in spreadsheet.NATIVE_EXTS
+            if rewritten:
+                src.write_bytes(self._layout(savedvalues.freeze, src.read_bytes(), src.suffix[1:]))
+                ready = self._soffice(src, "xlsx", tmp)
+            prepared = self._layout(spreadsheet.prepare, ready.read_bytes(), Path(att.filename or "").name, rewritten)
+            if prepared is None:
+                return src, None
+            ready = tmp / "prepared" / "input.xlsx"
+            ready.parent.mkdir()
+            ready.write_bytes(prepared.content)
+            # LibreOffice fits rows to their text when it opens its own
+            # format, and never when it opens an .xlsx.
+            ready = self._soffice(ready, "ods", tmp)
+            ready.write_bytes(self._layout(spreadsheet.fit_rows, ready.read_bytes()))
+        except _Placeholder as exc:
+            log.info("%s: %s", att.filename, exc)
+            return src, None
+        prepared.content = b""
+        return ready, prepared
+
+    def _add_pages(self, pdf: Path, text: str, tmp: Path) -> Path:
+        from pypdf import PdfWriter
+
+        extra = tmp / "extra.pdf"
+        text = textpdf.normalize(text)
+        if textpdf.covers(text):
+            self._layout(textpdf.render_text_pdf, text, extra)
+        else:
+            self._weasyprint(_wrap_html(f"<pre>{escape(text)}</pre>"), extra)
+        writer = PdfWriter(clone_from=str(pdf))
+        writer.append(str(extra), import_outline=False)
+        out = tmp / "with-extra.pdf"
+        writer.write(str(out))
+        return out
+
+    def _soffice(self, src: Path, to: str, tmp: Path, export: str = "") -> Path:
+        """Convert *src* to the format *to* with LibreOffice. *export* names the
+        export filter and its options."""
+        out_dir = Path(tempfile.mkdtemp(prefix="out-", dir=tmp))
+        cmd = self._soffice_command(src, out_dir, tmp / "profile", export or to)
+        if self._confine:
+            cmd = confine.command(tmp.resolve(), cmd)
         env = {
             "HOME": str(tmp),
             "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
@@ -712,17 +882,17 @@ class Converter:
         if result is None:
             raise _Placeholder(f"conversion timed out after {self.options.attachment_timeout} s")
         code, stderr = result
-        produced = out_dir / "input.pdf"
+        produced = out_dir / f"input.{to}"
+        if resources.disk_is_full(tmp):  # even with a file: it can be cut short
+            raise resources.Shortage(resources.DISK)
+        if code in (-signal.SIGKILL, 128 + signal.SIGKILL):  # not by the timeout, so by the kernel
+            raise resources.Shortage(resources.MEMORY)
         if code != 0 or not produced.is_file():
             tail = stderr.strip().splitlines()[-1] if stderr.strip() else f"exit status {code}"
             raise _Placeholder(f"LibreOffice could not convert this file ({tail[:160]})")
-        # Office exports carry link annotations (and can carry attached files);
-        # the same pass-through hygiene as for PDF attachments applies.
-        clean = tmp / "clean.pdf"
-        sanitize_pdf(produced.read_bytes(), clean)
-        return clean, method
+        return produced
 
-    def _soffice_command(self, src: Path, out_dir: Path, profile: Path) -> list[str]:
+    def _soffice_command(self, src: Path, out_dir: Path, profile: Path, to: str = "pdf") -> list[str]:
         return [
             self.soffice,
             "--headless",
@@ -733,7 +903,7 @@ class Converter:
             "--nodefault",
             f"-env:UserInstallation={profile.resolve().as_uri()}",
             "--convert-to",
-            "pdf",
+            to,
             "--outdir",
             str(out_dir),
             str(src),
@@ -801,12 +971,16 @@ class Converter:
 
     def _via_pdf(self, att: Attachment, ext: str, tmp: Path, method: str) -> tuple[Path, str]:
         out = tmp / "clean.pdf"
-        stats = sanitize_pdf(att.content, out)
+        notes: list[str] = []
+        stats = sanitize_pdf(att.content, out, notes=notes)
+        self._now.flaws += _flaws(stats)
         if stats["annotations"]:
             log.info(
-                "%s: removed %d annotation(s), flattened %d form widget(s)",
+                "%s: removed %d annotation(s), drew %d onto the page",
                 att.filename, stats["annotations"], stats["flattened"],
             )
+        if notes:
+            out = self._add_pages(out, pdfnotes.supplement(notes), tmp)
         return out, method
 
     # -- text / HTML ------------------------------------------------------
@@ -903,7 +1077,7 @@ class Converter:
         try:
             with zipfile.ZipFile(io.BytesIO(content)) as zf:
                 infos = zf.infolist()
-        except zipfile.BadZipFile as exc:
+        except Exception as exc:  # noqa: BLE001 - a damaged directory fails in many ways
             raise _Placeholder(f"not a readable zip archive ({exc})") from exc
         total = sum(i.file_size for i in infos)
         if expanded:
@@ -926,83 +1100,20 @@ class Converter:
 # --------------------------------------------------------------------------
 
 
+def _flaws(stats: dict[str, int]) -> list[str]:
+    """What :func:`sanitize_pdf` could not take out, for START HERE. Never for
+    a page: it would tell whoever receives it where to look."""
+    out = []
+    if stats["uncropped"]:
+        n = stats["uncropped"]
+        out.append(f"the cropped-off part of {n:,} picture{'' if n == 1 else 's'}")
+    if stats["unchecked"]:
+        out.append("drawing instructions that could not be read, and so not checked for hidden content")
+    return out
+
+
 def _mb(num: int) -> str:
     return f"{num / (1024 * 1024):.1f}".rstrip("0").rstrip(".")
-
-
-#: Workbook formats openpyxl can rewrite before LibreOffice sees them. Legacy
-#: ``.xls`` is binary and is left alone.
-_FIT_SPREADSHEET_EXTS = frozenset({"xlsx", "xlsm"})
-#: ``warnings.catch_warnings`` swaps process-global state and attachments
-#: convert on a thread pool, so only one pre-pass may hold it at a time.
-#: openpyxl is pure Python and keeps the GIL throughout, so serializing the
-#: rewrite costs next to nothing.
-_SPREADSHEET_WARNING_LOCK = threading.Lock()
-#: A sheet wider than this many used columns is printed landscape.
-SPREADSHEET_LANDSCAPE_COLUMNS = 8
-_PAPER_LETTER = 1  # ECMA-376 paperSize code
-
-
-def prepare_spreadsheet(content: bytes, name: str = "") -> bytes | None:
-    """Rewrite an ``.xlsx``/``.xlsm`` so LibreOffice prints it readably.
-
-    LibreOffice honours whatever page setup the workbook stores, which for a
-    file nobody ever printed means one column-strip per page, rows cut off
-    at stored heights, and thousands of pages for a modest sheet. Every
-    worksheet is set to fit its width to one Letter page (as many pages tall
-    as it takes), landscape when it is wider than
-    :data:`SPREADSHEET_LANDSCAPE_COLUMNS` columns, with stored custom row
-    heights cleared so wrapped cells grow to show their text. Returns the
-    rewritten workbook (always ``.xlsx``; VBA is not carried over), or None
-    when openpyxl cannot read or write the file, in which case the caller
-    converts the original bytes.
-
-    openpyxl warns on stderr about workbook parts it cannot round-trip (an
-    unparsable printed header/footer, the data-validation extension). Those
-    warnings are captured and logged against *name* at debug level instead,
-    so they stay out of the wrapper's progress output, and so a run reports
-    one line per affected workbook rather than Python's one line per
-    warning site per process.
-    """
-    try:
-        from openpyxl import load_workbook
-        from openpyxl.worksheet.properties import PageSetupProperties
-    except ImportError:  # pragma: no cover - openpyxl is a declared dependency
-        return None
-    label = name or "workbook"
-    try:
-        with _SPREADSHEET_WARNING_LOCK, warnings.catch_warnings(record=True) as caught:
-            # "always", so a second workbook with the same defect is reported
-            # too: the default filter shows each warning site once per process.
-            warnings.simplefilter("always")
-            wb = load_workbook(io.BytesIO(content))
-            for ws in wb.worksheets:
-                setup = ws.page_setup
-                setup.fitToWidth = 1
-                setup.fitToHeight = 0
-                setup.paperSize = _PAPER_LETTER
-                if ws.max_column > SPREADSHEET_LANDSCAPE_COLUMNS:
-                    setup.orientation = "landscape"
-                props = ws.sheet_properties
-                if props.pageSetUpPr is None:
-                    props.pageSetUpPr = PageSetupProperties(fitToPage=True)
-                else:
-                    props.pageSetUpPr.fitToPage = True
-                for dim in ws.row_dimensions.values():
-                    if dim.customHeight:
-                        dim.height = None
-            out = io.BytesIO()
-            wb.save(out)
-        for entry in caught:
-            log.debug(
-                "%s: openpyxl dropped part of the workbook: %s",
-                label,
-                " ".join(str(entry.message).split()),
-            )
-        return out.getvalue()
-    except Exception as exc:  # noqa: BLE001 - any failure means "convert the original"
-        log.debug("%s: spreadsheet pre-processing skipped: %s: %s", label, type(exc).__name__, exc)
-        return None
 
 
 def _to_rgb(frame):

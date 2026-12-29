@@ -424,7 +424,8 @@ def test_pdf_passthrough_strips_active_content(converter):
     assert "/AcroForm" in before.root_object and "/Names" in before.root_object
 
     res = converter.convert(Attachment("form.pdf", nasty, "application/pdf"))
-    assert (res.status, res.method, res.page_count) == ("passthrough", "pdf", 2)
+    # Its two pages, and one naming the file attached to it.
+    assert (res.status, res.method, res.page_count) == ("passthrough", "pdf", 3)
     assert res.pdf_path.parent == converter.out_dir
 
     after = PdfReader(str(res.pdf_path))
@@ -464,7 +465,7 @@ def test_pdf_garbage_is_placeholder(converter):
 
 def test_sanitize_pdf_reports_counts(tmp_path):
     stats = sanitize_pdf(_nasty_pdf_bytes(), tmp_path / "clean.pdf")
-    assert stats == {"pages": 2, "flattened": 1, "annotations": 2}
+    assert stats == {"pages": 2, "flattened": 1, "annotations": 2, "unchecked": 0, "uncropped": 0}
 
 
 def test_pdf_passthrough_strips_page_level_channels(converter):
@@ -843,6 +844,7 @@ def _fake_soffice(tmp_path: Path, body: str) -> Path:
 def test_soffice_timeout_kills_process_group(converter, tmp_path):
     pid_file = tmp_path / "grandchild.pid"
     # Like oosplash forking soffice.bin: the grandchild outlives the child.
+    converter._confine = False  # the stand-in writes its notes outside its folder
     converter.soffice = str(
         _fake_soffice(tmp_path, f"sleep 300 &\necho $! > '{pid_file}'\nwait\n")
     )
@@ -915,6 +917,7 @@ def test_soffice_invocation_is_isolated(converter, tmp_path):
     """The fake soffice records its environment and writes out/input.pdf."""
     stub = _stub_pdf(tmp_path / "stub.pdf")
     record = tmp_path / "record.txt"
+    converter._confine = False  # the stand-in writes its notes outside its folder
     converter.soffice = str(
         _fake_soffice(
             tmp_path,
@@ -931,7 +934,8 @@ def test_soffice_invocation_is_isolated(converter, tmp_path):
         )
     )
     res = converter.convert(Attachment("memo.doc", b"\xd0\xcf\x11\xe0" + b"\x00" * 32, "application/msword"))
-    assert (res.status, res.method, res.page_count) == ("converted", "libreoffice", 1)
+    # The stub's page, and one saying the document could not be checked.
+    assert (res.status, res.method, res.page_count) == ("converted", "libreoffice", 2)
 
     lines = record.read_text().splitlines()
     argv = lines[0]
@@ -981,9 +985,28 @@ def test_generated_profile_carries_every_security_setting(tmp_path):
     assert _xcu_values(xcu) == PROFILE_EXPECTED
 
 
-# ---------------------------------------------------------------------------
-# Spreadsheet pre-processing
-# ---------------------------------------------------------------------------
+@pytest.mark.skipif(os.name != "posix", reason="shell script stand-in")
+def test_soffice_failure_is_placeholder(converter, tmp_path):
+    converter._confine = False  # the stand-in writes its notes outside its folder
+    converter.soffice = str(_fake_soffice(tmp_path, "echo 'Error: source file could not be loaded' >&2\nexit 1\n"))
+    res = converter.convert(Attachment("memo.docx", minimal_docx(), ""))
+    assert res.status == "placeholder"
+    assert "could not be loaded" in res.reason
+
+
+needs_soffice = pytest.mark.skipif(shutil.which("soffice") is None, reason="LibreOffice not installed")
+
+
+@needs_soffice
+@pytest.mark.parametrize("name,payload", [("memo.docx", minimal_docx()), ("sheet.xlsx", minimal_xlsx())])
+def test_real_libreoffice_conversion(tmp_path, name, payload):
+    opts = Options(request_id="T", jobs=2, attachment_timeout=120)
+    with Converter(tmp_path / "w", opts, lambda m: None) as conv:
+        res = conv.convert(Attachment(name, payload, ""))
+    assert (res.status, res.method) == ("converted", "libreoffice"), res.reason
+    assert res.page_count >= 1
+    text = PdfReader(str(res.pdf_path)).pages[0].extract_text()
+    assert "Hello from a" in text
 
 
 def _wide_workbook(columns: int = 40, rows: int = 30, tall_rows=(2, 5, 9)) -> bytes:
@@ -1004,159 +1027,6 @@ def _wide_workbook(columns: int = 40, rows: int = 30, tall_rows=(2, 5, 9)) -> by
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()
-
-
-def test_prepare_spreadsheet_fits_width_and_clears_row_heights():
-    from openpyxl import load_workbook
-
-    src = _wide_workbook()
-    before = load_workbook(io.BytesIO(src))["Wide"]
-    assert before.row_dimensions[2].customHeight and before.row_dimensions[2].height == 90
-    assert before.page_setup.fitToWidth is None or before.page_setup.fitToWidth != 1
-
-    fitted = convert.prepare_spreadsheet(src)
-    assert fitted is not None and fitted != src
-    wb = load_workbook(io.BytesIO(fitted))
-    assert wb.sheetnames == ["Wide", "Narrow"]
-    for ws in wb.worksheets:
-        assert ws.page_setup.fitToWidth == 1
-        assert ws.page_setup.fitToHeight == 0
-        assert ws.page_setup.paperSize == 1  # Letter
-        assert ws.sheet_properties.pageSetUpPr.fitToPage is True
-        assert not any(d.customHeight for d in ws.row_dimensions.values())
-    assert wb["Wide"].page_setup.orientation == "landscape"
-    assert wb["Narrow"].page_setup.orientation != "landscape"
-    # Cell content is untouched.
-    assert wb["Wide"]["AN30"].value == "r30c40"
-    assert wb["Narrow"]["C4"].value == 12
-
-
-def test_prepare_spreadsheet_falls_back_on_unreadable_input():
-    assert convert.prepare_spreadsheet(b"not a workbook") is None
-    assert convert.prepare_spreadsheet(minimal_docx()) is None
-
-
-def _workbook_with_unparsable_header() -> bytes:
-    """A workbook whose printed header openpyxl cannot parse.
-
-    Real archives carry these: openpyxl warns, drops the header, and reads
-    the rest of the file fine.
-    """
-    src = zipfile.ZipFile(io.BytesIO(_wide_workbook(columns=3, rows=3, tall_rows=())))
-    out = io.BytesIO()
-    with zipfile.ZipFile(out, "w") as zf:
-        for info in src.infolist():
-            data = src.read(info.filename)
-            if info.filename == "xl/worksheets/sheet1.xml":
-                data = data.decode().replace(
-                    "</worksheet>",
-                    "<headerFooter><oddHeader>&amp;Zbogus&amp;</oddHeader>"
-                    "</headerFooter></worksheet>",
-                ).encode()
-            zf.writestr(info, data)
-    return out.getvalue()
-
-
-def test_prepare_spreadsheet_logs_openpyxl_warnings_instead_of_printing_them(caplog):
-    """openpyxl's warnings must not reach stderr: the wrapper prints anything
-    that is not an INFO/WARNING log line, so a stray UserWarning lands in the
-    operator's progress output looking like a crash."""
-    payload = _workbook_with_unparsable_header()
-
-    with caplog.at_level("DEBUG", logger="pst2pdf.convert"):
-        with warnings.catch_warnings(record=True) as leaked:
-            warnings.simplefilter("always")
-            fitted = convert.prepare_spreadsheet(payload, "Q3 budget.xlsx")
-            # A second workbook with the same defect is reported again, rather
-            # than being swallowed by the once-per-site default filter.
-            convert.prepare_spreadsheet(payload, "Headcount.xlsx")
-
-    assert fitted is not None  # the rest of the workbook still converts
-    assert [str(w.message) for w in leaked] == []
-    logged = [r.getMessage() for r in caplog.records if "openpyxl dropped" in r.getMessage()]
-    assert len(logged) == 2
-    assert logged[0].startswith("Q3 budget.xlsx: ")
-    assert logged[1].startswith("Headcount.xlsx: ")
-    assert "header or footer" in logged[0]
-
-
-@pytest.mark.skipif(os.name != "posix", reason="shell script stand-in")
-def test_xlsx_is_preprocessed_before_soffice(converter, tmp_path):
-    """The fake soffice keeps a copy of whatever it was asked to convert."""
-    from openpyxl import load_workbook
-
-    stub = _stub_pdf(tmp_path / "stub.pdf")
-    keep = tmp_path / "staged"
-    keep.mkdir()
-    converter.soffice = str(
-        _fake_soffice(
-            tmp_path,
-            "while [ $# -gt 1 ]; do if [ \"$1\" = --outdir ]; then out=\"$2\"; fi; shift; done\n"
-            f"cp \"$1\" '{keep}/'\n"
-            f"cp '{stub}' \"$out/input.pdf\"\n",
-        )
-    )
-    res = converter.convert(Attachment("Budget.XLSM", _wide_workbook(), ""))
-    assert (res.status, res.method) == ("converted", "libreoffice")
-    (staged,) = keep.iterdir()
-    assert staged.name == "input.xlsx"  # rewritten as a plain xlsx
-    ws = load_workbook(str(staged))["Wide"]
-    assert (ws.page_setup.fitToWidth, ws.page_setup.fitToHeight, ws.page_setup.orientation) == (1, 0, "landscape")
-
-    # Legacy .xls and non-spreadsheets are staged as they came.
-    for p in keep.iterdir():
-        p.unlink()
-    xls = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"\x00" * 64
-    res = converter.convert(Attachment("old.xls", xls, ""))
-    assert res.status == "converted"
-    (staged,) = keep.iterdir()
-    assert staged.name == "input.xls" and staged.read_bytes() == xls
-
-
-@pytest.mark.skipif(os.name != "posix", reason="shell script stand-in")
-def test_broken_xlsx_is_handed_over_unchanged(converter, tmp_path):
-    keep = tmp_path / "staged"
-    keep.mkdir()
-    stub = _stub_pdf(tmp_path / "stub.pdf")
-    converter.soffice = str(
-        _fake_soffice(
-            tmp_path,
-            "while [ $# -gt 1 ]; do if [ \"$1\" = --outdir ]; then out=\"$2\"; fi; shift; done\n"
-            f"cp \"$1\" '{keep}/'\n"
-            f"cp '{stub}' \"$out/input.pdf\"\n",
-        )
-    )
-    payload = minimal_xlsx()  # valid to LibreOffice, but too bare for openpyxl
-    if convert.prepare_spreadsheet(payload) is not None:
-        payload = b"PK\x03\x04 truncated"
-        assert convert.prepare_spreadsheet(payload) is None
-    res = converter.convert(Attachment("sheet.xlsx", payload, ""))
-    assert res.status == "converted"
-    (staged,) = keep.iterdir()
-    assert staged.name == "input.xlsx" and staged.read_bytes() == payload
-
-
-@pytest.mark.skipif(os.name != "posix", reason="shell script stand-in")
-def test_soffice_failure_is_placeholder(converter, tmp_path):
-    converter.soffice = str(_fake_soffice(tmp_path, "echo 'Error: source file could not be loaded' >&2\nexit 1\n"))
-    res = converter.convert(Attachment("memo.docx", minimal_docx(), ""))
-    assert res.status == "placeholder"
-    assert "could not be loaded" in res.reason
-
-
-needs_soffice = pytest.mark.skipif(shutil.which("soffice") is None, reason="LibreOffice not installed")
-
-
-@needs_soffice
-@pytest.mark.parametrize("name,payload", [("memo.docx", minimal_docx()), ("sheet.xlsx", minimal_xlsx())])
-def test_real_libreoffice_conversion(tmp_path, name, payload):
-    opts = Options(request_id="T", jobs=2, attachment_timeout=120)
-    with Converter(tmp_path / "w", opts, lambda m: None) as conv:
-        res = conv.convert(Attachment(name, payload, ""))
-    assert (res.status, res.method) == ("converted", "libreoffice"), res.reason
-    assert res.page_count >= 1
-    text = PdfReader(str(res.pdf_path)).pages[0].extract_text()
-    assert "Hello from a" in text
 
 
 @needs_soffice

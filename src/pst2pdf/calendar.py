@@ -104,8 +104,8 @@ def _attachments(event) -> list[Attachment]:
             raw = item.to_ical() if hasattr(item, "to_ical") else _text(item).encode("ascii")
             content = base64.b64decode(raw, validate=False)
         except (binascii.Error, ValueError, UnicodeEncodeError):
-            log.warning("calendar attachment %d could not be decoded; skipped", n)
-            continue
+            log.warning("calendar attachment %d could not be decoded", n)
+            content = b""  # gets a page saying that it is empty, and an exceptions row
         filename = (
             _text(params.get("X-FILENAME"))
             or _text(params.get("FILENAME"))

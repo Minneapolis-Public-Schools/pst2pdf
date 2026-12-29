@@ -138,6 +138,9 @@ def assign_ids(bundles: list[MessageBundle]) -> list[NativeFile]:
                 nf.file_name = file_name(nf.id, entry.filename)
             files.append(nf)
             by_sha[entry.sha256] = nf
+        elif nf.status != "file" and entry.converted.status == "native":
+            # Withheld inside a zip, but attached to this message on its own.
+            nf.status, nf.file_name = "file", file_name(nf.id, nf.filename)
         nf.carriers.append((bundle.seq, entry.index))
         entry.file_id = nf.id
     return files
@@ -207,7 +210,7 @@ def build_index_csv(files: list[NativeFile], bundles: list[MessageBundle], rules
     decision, rows added by hand (a filename or a pattern) follow at the end,
     and the outcome column says what each decision did."""
     rules = list(rules or [])
-    by_sha = {r.sha256: r for r in rules if r.sha256}
+    by_sha = {r.sha256: r for r in sorted(rules, key=lambda r: bool(r.decision)) if r.sha256}  # a decision over a bare note
     results = outcome.results() if outcome is not None else {}
     by_seq = {b.seq: b for b in bundles}
     buf = io.StringIO()
@@ -238,10 +241,8 @@ def build_index_csv(files: list[NativeFile], bundles: list[MessageBundle], rules
             "outcome": results.get(nf.sha256, ""),
         }
         writer.writerow([survey.excel_cell(row[c]) for c in INDEX_COLUMNS])
-    for rule in rules:
-        if not rule.sha256:
-            row = {"filename": rule.filename, "decision": rule.decision, "note": rule.note}
-            writer.writerow([survey.excel_cell(row.get(c, "")) for c in INDEX_COLUMNS])
+    for row in survey.carried_rows(rules, {f.sha256 for f in files}, outcome):
+        writer.writerow([survey.excel_cell(row.get(c, "")) for c in INDEX_COLUMNS])
     return buf.getvalue()
 
 

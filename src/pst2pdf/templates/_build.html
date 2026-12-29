@@ -1,0 +1,8 @@
+{#-
+  The build that made this output, on START HERE (both kinds) and the
+  attachment survey. Context: build (build.describe()), build_summary. Kept
+  back like the pages that include it.
+-#}
+  <p class="found">Made with: {{ build_summary }}. Code SHA-256: {{ build.code_sha256 }}.
+    {%- if build.image_id %} Docker image: {{ build.image_id }}.{% endif %}
+    These identify the exact build. manifest.json also lists the versions of the programs it used.</p>

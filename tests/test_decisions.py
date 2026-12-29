@@ -424,3 +424,315 @@ def test_a_single_omitted_attachment_keeps_its_row_as_it_is():
                        withheld=True, decision="omit")
     (grouped,) = group_withheld([row])
     assert grouped == row
+
+
+# --- a withheld zip or attached email covers what is inside it ----------------------
+
+
+def _sha(content: bytes) -> str:
+    return Attachment("x", content, "").sha256
+
+
+def test_omitting_a_zip_omits_the_files_inside_it():
+    entries = _entries(
+        (_day(0), [("case.zip", b"zip"), ("case.zip/memo.txt", b"memo"), ("case.zip/list.txt", b"list"), ("cover.txt", b"cover")]),
+        (_day(1), [("list.txt", b"list")]),
+    )
+    outcome = decisions.apply(entries, [decisions.Rule(2, "omit", "case.zip", _sha(b"zip"), "Privileged")])
+    assert sorted(outcome.slots) == [(1, 1), (1, 2), (1, 3)]
+    # The loose copy on message 2 was never part of the zip, so it is produced.
+    assert set(outcome.withheld) == {_sha(b"zip"), _sha(b"memo")}
+
+
+def test_a_file_inside_an_omitted_zip_can_be_produced_by_its_own_row():
+    entries = _entries((_day(0), [("case.zip", b"zip"), ("case.zip/memo.txt", b"memo"), ("case.zip/list.txt", b"list")]))
+    rules = [
+        decisions.Rule(2, "omit", "case.zip", _sha(b"zip"), "Privileged"),
+        decisions.Rule(3, "produce", "", _sha(b"list")),
+    ]
+    assert sorted(decisions.apply(entries, rules).slots) == [(1, 1), (1, 2)]
+
+
+def test_only_the_omitted_one_of_two_zips_with_one_name_is_covered():
+    entries = _entries(
+        (_day(0), [("a.zip", b"first"), ("a.zip/1.txt", b"one"), ("a.zip", b"second"), ("a.zip/2.txt", b"two")]),
+    )
+    outcome = decisions.apply(entries, [decisions.Rule(2, "omit", "a.zip", _sha(b"first"), "Privileged")])
+    assert sorted(outcome.slots) == [(1, 1), (1, 2)]
+
+
+def test_omitting_an_attached_email_omits_its_files_at_any_depth():
+    entries = _entries(
+        (_day(0), [("Advice.eml", b"eml"), ("Advice.eml/a.zip", b"zip"), ("Advice.eml/a.zip/memo.txt", b"memo"), ("b.txt", b"b")]),
+    )
+    outcome = decisions.apply(entries, [decisions.Rule(2, "omit", "Advice.eml", _sha(b"eml"), "Privileged")])
+    assert sorted(outcome.slots) == [(1, 1), (1, 2), (1, 3)]
+
+
+def _zip_bytes(**files: str) -> bytes:
+    import zipfile
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        for name, text in files.items():
+            zf.writestr(name.replace("_", "."), text)
+    return buf.getvalue()
+
+
+@pytest.mark.parametrize("triage", [False, True])
+def test_omitted_zip_end_to_end(tmp_path, recorded_render, triage):
+    """The zip's contents used to be produced, behind a page saying so."""
+    inbox = tmp_path / "extract" / "Inbox"
+    inbox.mkdir(parents=True)
+    data = _zip_bytes(memo_txt="privileged memo", list_txt="shared list")
+    write_eml(make_message(subject="Case", attachments=[("case.zip", data)], date="Mon, 01 Jan 2024 09:00:00 -0600"), inbox / "1.eml")
+    write_eml(make_message(subject="List", attachments=[("list.txt", b"shared list")], date="Tue, 02 Jan 2024 09:00:00 -0600"), inbox / "2.eml")
+    rules = _csv(tmp_path / "d.csv", [{"filename": "case.zip", "sha256": _sha(data), "decision": "omit", "note": "Privileged"}])
+    out = tmp_path / "out"
+    opts = Options(request_id="R", jobs=1, decisions_file=rules, triage=triage)
+    stats = cli.build_volumes(tmp_path / "extract", out, opts, tmp_path / "work")
+    assert stats["errors"] == 0
+    assert stats["attachments_omitted"] == 3 and stats["attachments_containers"] == 0
+    if triage:
+        originals = [p for p in (out / "Original attachments - DO NOT RELEASE").iterdir() if p.name != "README.txt"]
+        assert [p.read_bytes() for p in originals] == [b"shared list"]
+    else:
+        assert stats["attachments_converted"] == 1 and stats["attachments_crossref"] == 0
+
+
+def test_survey_counts_a_file_withheld_in_a_zip_but_produced_on_its_own(tmp_path, recorded_render):
+    inbox = tmp_path / "extract" / "Inbox"
+    inbox.mkdir(parents=True)
+    data = _zip_bytes(list_txt="shared list")
+    write_eml(make_message(subject="Case", attachments=[("case.zip", data)], date="Mon, 01 Jan 2024 09:00:00 -0600"), inbox / "1.eml")
+    write_eml(make_message(subject="List", attachments=[("list.txt", b"shared list")], date="Tue, 02 Jan 2024 09:00:00 -0600"), inbox / "2.eml")
+    rules = _csv(tmp_path / "d.csv", [{"sha256": _sha(data), "decision": "omit", "note": "Privileged"}])
+    out = tmp_path / "out"
+    cli.build_volumes(tmp_path / "extract", out, Options(request_id="R", jobs=1, survey=True, decisions_file=rules), tmp_path / "work")
+    with (out / "Attachment survey.csv").open(encoding="utf-8-sig", newline="") as fh:
+        rows = {r["sha256"]: r for r in csv.DictReader(fh)}
+    assert set(rows) == {_sha(data), _sha(b"shared list")}
+    assert int(rows[_sha(b"shared list")]["pages"]) >= 1
+
+
+# --- rows that match nothing, or too much -------------------------------------------
+
+
+def _rule(filename="", sha="", decision="omit", line=2):
+    return decisions.Rule(line, decision, filename, sha, "Privileged")
+
+
+@pytest.mark.parametrize(
+    ("wanted", "matches", "misses"),
+    [
+        ("Budget [final].xlsx", ["budget [FINAL].xlsx", "x.zip/Budget [final].xlsx"], ["Budget f.xlsx", "Budget [draft].xlsx"]),
+        ("Notes [HR]*.docx", ["Notes [HR] March.docx"], ["Notes H March.docx", "Notes R.docx"]),
+        ("[a-z]*", ["[a-z] list.txt"], ["memo.txt"]),
+        ("re\u0301sume\u0301.pdf", ["R\u00e9sum\u00e9.pdf"], ["resume.pdf"]),
+    ],
+)
+def test_a_filename_matches_as_it_reads(wanted, matches, misses):
+    rule = _rule(wanted)
+    assert all(rule.covers_name(n) for n in matches) and not any(rule.covers_name(n) for n in misses)
+
+
+def test_a_name_the_csv_had_to_quote_still_matches(tmp_path):
+    name = "-report.xlsx"
+    path = _csv(tmp_path / "d.csv", [{"filename": survey.excel_cell(name), "decision": "latest"}])
+    (rule,) = decisions.load(path)
+    assert rule.covers_name(name)
+
+
+@pytest.mark.parametrize("sha", ["abc123", "1.23E+63", "g" * 64, "a" * 63])
+def test_load_rejects_a_damaged_sha256(tmp_path, sha):
+    path = _csv(tmp_path / "d.csv", [{"filename": "a.xls", "sha256": sha, "decision": "omit", "note": "n"}])
+    with pytest.raises(ValueError, match="d.csv:2: the sha256 is not a whole SHA-256"):
+        decisions.load(path)
+
+
+def test_an_unmatched_row_says_what_it_may_have_meant():
+    entries = _entries((_day(0), [("Smith settlement memo.docx", b"a"), ("mail.zip/Budget.xlsx", b"b")]))
+    rules = [
+        _rule("Smith setlement memo.docx", line=2), _rule("budget.xlsx", "f" * 64, line=3),
+        _rule("Payroll*.xls", decision="latest", line=4), _rule("", "e" * 64, line=5),
+        _rule("nothing\x1b[2J like it.txt", line=6),
+    ]
+    outcome = decisions.apply(entries, rules)
+    assert decisions.describe_unmatched(entries, outcome.unmatched(rules)) == [
+        "row 2, omit: Smith setlement memo.docx (did you mean Smith settlement memo.docx?)",
+        "row 3, omit: budget.xlsx (a file with this name is attached, but its contents, and so its sha256, are different)",
+        "row 4, latest: Payroll*.xls",
+        f"row 5, omit: {'e' * 64}",
+        "row 6, omit: nothing [2J like it.txt",
+    ]
+
+
+def _typo_run(tmp_path, rows, **options):
+    inbox = tmp_path / "extract" / "Inbox"
+    if not inbox.exists():
+        inbox.mkdir(parents=True)
+        write_eml(make_message(subject="S", attachments=[("Settlement memo.txt", b"privileged words")]), inbox / "1.eml")
+    options = Options(
+        request_id="R", jobs=1, bates=BatesSpec(prefix="T-", start=1), decisions_file=_csv(tmp_path / "d.csv", rows), **options
+    )
+    out = tmp_path / "out"
+    return cli.build_volumes(tmp_path / "extract", out, options, tmp_path / "work"), out
+
+
+@pytest.mark.parametrize("decision", ["omit", "latest"])
+def test_a_typo_stops_a_production_run_before_anything_is_rendered(tmp_path, recorded_render, decision):
+    rows = [{"filename": "Setlement memo.txt", "decision": decision, "note": "Privileged"}]
+    with pytest.raises(decisions.Unmatched, match=r"(?s)1 row of .*did you mean Settlement memo.txt\?.*--allow-unmatched-decisions"):
+        _typo_run(tmp_path, rows)
+    assert recorded_render == [] and not list((tmp_path / "out").glob("*"))
+
+
+def test_a_run_told_to_go_on_lists_the_rows_on_start_here(tmp_path, recorded_render):
+    rows = [{"filename": "Setlement memo.txt", "decision": "omit", "note": "Privileged"}]
+    stats, out = _typo_run(tmp_path, rows, allow_unmatched_decisions=True)
+    guide = " ".join(next(h for h in recorded_render if "What this run found" in h).split())
+    assert "1 row of the decisions file matches no attachment, so it changed nothing." in guide
+    assert "row 2, omit: Setlement memo.txt (did you mean Settlement memo.txt?)" in guide
+    (rule,) = json.loads((out / "manifest.json").read_text())["decisions"]["rules"]
+    assert rule["attachments_matched"] == 0
+
+
+def test_an_unmatched_produce_row_does_not_stop_the_run(tmp_path, recorded_render):
+    stats, _ = _typo_run(tmp_path, [{"filename": "other.txt", "decision": "produce"}])
+    assert stats["decisions_unmatched"] == ["row 2, produce: other.txt"]
+
+
+@pytest.mark.parametrize("kind", ["survey", "triage"])
+def test_a_survey_or_triage_run_keeps_the_row_and_says_so(tmp_path, recorded_render, kind):
+    rows = [{"filename": "gone.txt", "sha256": "a" * 64, "decision": "omit", "note": "Privileged"}]
+    stats, _ = _typo_run(tmp_path, rows, **{kind: True})
+    assert any("matches no attachment" in " ".join(h.split()) for h in recorded_render)
+    path = Path(stats["survey_csv" if kind == "survey" else "index_csv"])
+    with path.open(encoding="utf-8-sig", newline="") as fh:
+        row = list(csv.DictReader(fh))[-1]
+    assert (row["filename"], row["sha256"], row["decision"], row["outcome"]) == ("gone.txt", "a" * 64, "omit", "matched no attachment")
+    (rule,) = decisions.load(path)  # and the file can go back as it is
+    assert rule.sha256 == "a" * 64
+
+
+def test_the_cli_reports_it_as_an_error_not_a_warning(tmp_path, monkeypatch, capsys):
+    pst = tmp_path / "a.pst"
+    pst.write_bytes(b"!BDN")
+
+    def extract_pst(path, work):
+        write_eml(make_message(attachments=[("Settlement memo.txt", b"x")]), (work / "Inbox").mkdir(parents=True) or work / "Inbox" / "1.eml")
+        return work
+
+    monkeypatch.setattr(cli.extract, "extract_pst", extract_pst)
+    bad = _csv(tmp_path / "d.csv", [{"filename": "Setlement memo.txt", "decision": "omit", "note": "Privileged"}])
+    assert cli.main([str(pst), str(tmp_path / "out"), "--jobs", "1", "--request-id", "R", "--decisions", str(bad)]) == 2
+    err = capsys.readouterr().err
+    # The wrapper hides lines that start with INFO or WARNING.
+    assert "error: 1 row of the decisions file matched no attachment" in err
+    assert not [line for line in err.splitlines() if line.startswith("WARNING")]
+
+
+# --- the order of the rows, and what a note may point to -----------------------------
+
+
+def _sha(data: bytes) -> str:
+    return Attachment("x", data, "").sha256
+
+
+def _check_pointers(entries, outcome):
+    """Every copy a note points to is shown in full where the note says."""
+    for why in outcome.withheld.values():
+        if isinstance(why, decisions.Withheld):
+            shown = [a.sha256 for i, a in enumerate(entries[why.kept_seq - 1].model.attachments, start=1)
+                     if (why.kept_seq, i) not in outcome.slots]
+            assert why.kept_sha256 in shown
+
+
+def _daily():
+    return _entries(*((_day(n), [("Daily.xls", b"d%d" % n)]) for n in range(3)))
+
+
+@pytest.mark.parametrize("omit_first", [True, False])
+def test_omitting_the_newest_copy_keeps_the_one_before_it(omit_first):
+    """With latest first, nothing was produced and the notes pointed at the omitted copy."""
+    entries = _daily()
+    rules = [_rule("", _sha(b"d2"), line=2), _rule("Daily.xls", decision="latest", line=3)]
+    outcome = decisions.apply(entries, rules if omit_first else rules[::-1])
+    assert isinstance(outcome.withheld[_sha(b"d2")], decisions.Omitted)
+    assert outcome.withheld[_sha(b"d0")].kept_sha256 == _sha(b"d1") and _sha(b"d1") not in outcome.withheld
+    _check_pointers(entries, outcome)
+
+
+def test_an_older_copy_with_its_own_omit_row_shows_that_note():
+    rules = [_rule("Daily.xls", decision="latest", line=2), _rule("", _sha(b"d0"), line=3)]
+    assert decisions.apply(_daily(), rules).withheld[_sha(b"d0")].reason() == "Privileged."
+
+
+def test_two_latest_rows_that_overlap_never_point_at_a_withheld_copy():
+    entries = _entries(
+        (_day(0), [("Daily A.xls", b"a0")]), (_day(1), [("Daily A.xls", b"a1")]),
+        (_day(2), [("Daily B.xls", b"b0")]), (_day(3), [("Daily B.xls", b"b1")]),
+    )
+    rules = [_rule("Daily A.xls", decision="latest", line=2), _rule("Daily*.xls", decision="latest", line=3)]
+    outcome = decisions.apply(entries, rules)
+    assert set(outcome.withheld) == {_sha(b"a0"), _sha(b"b0")}
+    _check_pointers(entries, outcome)
+
+
+@pytest.mark.parametrize("zip_rule", [
+    _rule("new.zip", line=3), _rule("*.zip", decision="latest", line=3),
+])
+def test_a_copy_inside_a_withheld_zip_is_not_the_one_kept(zip_rule):
+    entries = _entries(
+        (_day(0), [("Daily.xls", b"d0")]),
+        (_day(1), [("Daily.xls", b"d1")]),
+        (_day(2), [("new.zip", b"z"), ("new.zip/Daily.xls", b"d2")]),
+        (_day(3), [("later.zip", b"z2")]),
+    )
+    rules = [_rule("Daily.xls", decision="latest", line=2), zip_rule]
+    for order in (rules, rules[::-1]):
+        outcome = decisions.apply(entries, order)
+        assert outcome.withheld[_sha(b"d0")].kept_sha256 == _sha(b"d1") and _sha(b"d1") not in outcome.withheld
+        assert (3, 2) in outcome.slots
+        _check_pointers(entries, outcome)
+
+
+# --- a note without a decision ---------------------------------------------------------
+
+
+def test_a_note_without_a_decision_names_its_row_in_excel(tmp_path):
+    path = _csv(tmp_path / "d.csv", [
+        {"filename": "a.txt", "decision": "omit", "note": "one\ntwo\nthree"},  # one row in Excel, three lines in the file
+        {"filename": "b.txt", "note": "privileged"},
+        {"filename": "c.txt"},
+        {"filename": "d.txt", "decision": "produce", "note": "fine"},
+    ])
+    rules = decisions.load(path)
+    assert [(r.line, r.decision) for r in rules] == [(2, "omit"), (3, ""), (5, "produce")]
+    with pytest.raises(ValueError, match=r"(?s)1 row has a note but no decision.*row 3: b.txt \(note: privileged\)"):
+        decisions.check_notes(rules, path)
+    decisions.check_notes([r for r in rules if r.decision], path)
+
+
+def test_a_production_run_stops_before_extraction(tmp_path, monkeypatch, capsys):
+    pst = tmp_path / "a.pst"
+    pst.write_bytes(b"!BDN")
+    monkeypatch.setattr(cli.extract, "extract_pst", lambda *a: pytest.fail("extracted"))
+    path = _csv(tmp_path / "d.csv", [{"filename": "memo.txt", "note": "privileged"}])
+    with pytest.raises(SystemExit):
+        cli.main([str(pst), str(tmp_path / "out"), "--decisions", str(path), "--allow-unmatched-decisions"])
+    assert "row 2: memo.txt (note: privileged)" in capsys.readouterr().err
+    with pytest.raises(ValueError, match="note but no decision"):
+        _typo_run(tmp_path, [{"filename": "Settlement memo.txt", "note": "privileged"}])
+
+
+@pytest.mark.parametrize("kind", ["survey", "triage"])
+def test_a_survey_or_triage_run_reports_the_note_and_keeps_it(tmp_path, recorded_render, kind):
+    rows = [{"filename": "Settlement memo.txt", "sha256": _sha(b"privileged words"), "note": "ask counsel"},
+            {"filename": "other*.txt", "note": "these too"}]
+    stats, _ = _typo_run(tmp_path, rows, **{kind: True})
+    assert any("2 rows of the decisions file have a note but no decision" in " ".join(h.split()) for h in recorded_render)
+    assert stats["attachments_omitted"] == 0 and stats["decisions_unmatched"] == []
+    rules = decisions.load(stats["survey_csv" if kind == "survey" else "index_csv"])
+    assert [(r.filename, r.decision, r.note) for r in rules] == [
+        ("Settlement memo.txt", "", "ask counsel"), ("other*.txt", "", "these too")]

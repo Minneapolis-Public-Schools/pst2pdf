@@ -5,7 +5,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from . import calpeople
+from . import calpeople, recover
 
 log = logging.getLogger(__name__)
 
@@ -20,7 +20,8 @@ def extract_pst(pst_path: Path, work_dir: Path) -> Path:
     readpst recreates the PST folder hierarchy as directories, which is what
     the rest of the pipeline mirrors into the output tree. The organizer and
     attendees readpst leaves out of calendar items are then added to its .ics
-    files. Returns *work_dir*.
+    files, and what readpst skipped is recovered or reported (recover.py).
+    Returns *work_dir*.
     """
     if shutil.which("readpst") is None:
         raise ExtractError(
@@ -33,12 +34,17 @@ def extract_pst(pst_path: Path, work_dir: Path) -> Path:
     # children race on output file numbering and silently drop a random
     # subset of messages (-j 1 lost a few messages of a test archive, a
     # different few each run; -j 0 never lost one).
-    cmd = ["readpst", "-j", "0", "-e", "-8", "-o", str(work_dir), str(pst_path)]
-    log.info("extracting: %s", " ".join(cmd))
-    result = subprocess.run(cmd, capture_output=True, text=True)
+    # -D: without it readpst skips the "Deleted Items" folder and everything
+    # under it, exits 0, and says nothing.
+    # -d and -L: the log that says what became of each item.
+    with recover.ReadpstLog(work_dir.with_name(work_dir.name + "-readpst.log")) as seen:
+        cmd = ["readpst", "-D", "-j", "0", "-e", "-8", *seen.args, "-o", str(work_dir), str(pst_path)]
+        log.info("extracting: %s", " ".join(cmd))
+        result = subprocess.run(cmd, capture_output=True, text=True, errors="replace")
     if result.returncode != 0:
         raise ExtractError(
             f"readpst exited {result.returncode}: {result.stderr.strip()[-2000:]}"
         )
+    recover.recover(pst_path, work_dir, seen)
     calpeople.add_people(pst_path, work_dir)
     return work_dir

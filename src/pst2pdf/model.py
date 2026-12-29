@@ -65,6 +65,10 @@ class MessageModel:
     # of content_hash, so a sender's copy and a recipient's copy still dedup,
     # and organize.deduplicate carries it onto whichever copy is kept.
     bcc_addrs: str = ""
+    # Only on an item recover.py read because readpst skips its kind: what it
+    # is ("Task", "Note") and what its page shows besides the usual header.
+    item_type: str = ""
+    details: list[tuple[str, str]] = field(default_factory=list)
 
 
 @dataclass
@@ -78,6 +82,8 @@ class ConvertedAttachment:
     page_count: int = 0
     reason: str = ""  # human-readable, filled when status is "placeholder" (e.g. "password protected") or "withheld"
     summary: str = ""  # a shorter reason for the exceptions table, when the full one is long (withheld)
+    flaws: str = ""  # what its pages may still hold unseen, for the pages that are kept back
+    shortage: str = ""  # "memory" or "disk": the computer ran short, and the file may be fine
     decision: str = ""  # with status "withheld": the reviewers' decision behind it, "latest" or "omit"
 
 
@@ -281,6 +287,16 @@ class SearchReport:
 
 
 @dataclass
+class SourceFile:
+    """The archive a run was made from, for START HERE, the survey and the
+    manifest. Its name can be a person's, so it never goes in a volume."""
+
+    name: str
+    size: int
+    sha256: str
+
+
+@dataclass
 class BatesSpec:
     prefix: str = "DOC-"
     start: int = 1
@@ -306,8 +322,10 @@ class Options:
     expand_zips: bool = True  # zip attachments' files become attachments too
     terms_file: Path | None = None
     decisions_file: Path | None = None  # --decisions: the survey CSV with the reviewers' decision column filled in
+    allow_unmatched_decisions: bool = False  # go on when an omit or latest row matches no attachment
     withheld_by: str = ""  # --withheld-by: who a "latest" note says withheld a copy; "" = neutral wording
     search_report: SearchReport | None = None  # --search-report: the Purview query, on START HERE and in the manifest
+    source: SourceFile | None = None  # the archive's name, size and hash, on START HERE and in the manifest
     patterns: list[str] = field(default_factory=list)  # e.g. ["phone", "student-id"]
     student_id_regex: str | None = None
     overlay: dict[str, str] | None = None  # premark category -> overlay text (e.g. a statute citation)

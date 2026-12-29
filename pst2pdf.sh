@@ -78,6 +78,10 @@ Content:
                               recent copy of a recurring report; the earlier copies are
                               withheld, each with a one-page note. "omit" (with a note)
                               leaves the attachment out, the note printed in its place
+      --allow-unmatched-decisions
+                              Go on when an "omit" or "latest" row matches no attachment, and
+                              list the row on START HERE. Without this the run stops before
+                              writing any volume, since a typo would release the file
       --withheld-by NAME      Who withheld the earlier copies a "latest" decision covers,
                               as their notes say: "withheld at the direction of NAME"
                               (default: "withheld at the reviewer's direction")
@@ -116,6 +120,21 @@ source_fingerprint() {
     )
 }
 
+# The commit this folder is at, for the output's record of what made it, with
+# "-modified" when the code differs from it. Nothing when this is not a git
+# checkout of its own (a downloaded copy can sit inside another repository).
+source_commit() {
+    local top commit
+    command -v git >/dev/null 2>&1 || return 0
+    top=$(git -C "$SCRIPT_DIR" rev-parse --show-toplevel 2>/dev/null) || return 0
+    [ "$top" -ef "$SCRIPT_DIR" ] || return 0
+    commit=$(git -C "$SCRIPT_DIR" rev-parse --verify HEAD 2>/dev/null) || return 0
+    if [ -n "$(git -C "$SCRIPT_DIR" status --porcelain -- src Dockerfile pyproject.toml pst2pdf.sh 2>/dev/null)" ]; then
+        commit="$commit-modified"
+    fi
+    printf '%s\n' "$commit"
+}
+
 # The whole run is one function, called on the last line. bash reads a script
 # as it executes it, so rewriting this file in place during a long conversion
 # (an editor or a tool saving it; git replaces files, which is harmless) made
@@ -146,7 +165,7 @@ main() {
             --triage) TRIAGE=1; PASS+=("$1"); shift ;;
             --separate)
                 die "--separate was removed: the one-PDF-per-message layout is gone. For attachments as separate files, use --triage." ;;
-            --no-bates|--no-dedup-messages|--no-dedup-attachments|--no-convert-attachments|--keep-natives|--no-expand-zips)
+            --no-bates|--no-dedup-messages|--no-dedup-attachments|--no-convert-attachments|--keep-natives|--no-expand-zips|--allow-unmatched-decisions)
                 PASS+=("$1"); shift ;;
             -o|--output) [ $# -ge 2 ] || die "$1 needs a directory argument"; OUTPUT=$2; shift 2 ;;
             -j|--jobs)
@@ -285,6 +304,13 @@ main() {
             || die "Docker image build failed"
     fi
 
+    # What made the output, for START HERE and the manifest. Without a
+    # fingerprint nothing shows that the image matches this folder, so the
+    # commit is left out rather than guessed.
+    COMMIT=""
+    [ -z "$SOURCE" ] || COMMIT=$(source_commit)
+    IMAGE_ID=$("$DOCKER" image inspect "$IMAGE" --format '{{.Id}}' 2>/dev/null) || IMAGE_ID=""
+
     # --- convert --------------------------------------------------------------
     if [ "$SURVEY" -eq 1 ]; then
         step "Surveying \"$IN_NAME\" (page counts only, no volumes)"
@@ -309,6 +335,7 @@ main() {
         "$DOCKER" run --rm --network none \
             --cap-drop ALL --security-opt no-new-privileges --pids-limit 512 \
             --user "$(id -u):$(id -g)" -e HOME=/tmp -e TZ="$TZ_NAME" \
+            -e PST2PDF_COMMIT="$COMMIT" -e PST2PDF_IMAGE_ID="$IMAGE_ID" \
             -v "$IN_DIR/$IN_NAME":/in/"$IN_NAME":ro -v "$OUT_DIR":/out \
             ${TERMS_MOUNT[@]+"${TERMS_MOUNT[@]}"} \
             "$IMAGE" -v ${JOBS:+--jobs "$JOBS"} --request-id "$REQUEST" \
@@ -346,6 +373,12 @@ main() {
         STATUS=${PIPESTATUS[0]}
     fi
 
+    # 137 is the kernel ending the whole container, so it could not say why.
+    if [ "$STATUS" -eq 137 ]; then
+        printf '%serror:%s the conversion was stopped, most likely because Docker ran out of memory.\n' "$RED" "$RESET" >&2
+        printf '       Give Docker more memory in its settings, or add --jobs 1, which needs less, and run again.\n' >&2
+    fi
+
     # --- wrap up --------------------------------------------------------------
     ELAPSED="$((SECONDS / 60))m $((SECONDS % 60))s"
     # The original attachments are unredacted. A triage run is all kept
@@ -362,8 +395,17 @@ main() {
         else
             ZIP_PATH="$OUT_DIR.zip"
             rm -f "$ZIP_PATH"
-            (cd "$(dirname "$OUT_DIR")" && zip -qr "$ZIP_PATH" "$OUT_BASE" -x "$OUT_BASE/$NATIVES_DIR/*") \
+            # -x takes a pattern, so the output folder's name must not be part
+            # of it: "[2026]" in a name matched nothing and let them all in.
+            (cd "$(dirname "$OUT_DIR")" && zip -qr "$ZIP_PATH" "$OUT_BASE" -x "*/$NATIVES_DIR/*") \
                 || die "zip failed (output is still in $OUT_DIR)"
+            ZIP_LIST="$(zip -sf "$ZIP_PATH")" \
+                || { rm -f "$ZIP_PATH"; die "could not check the zip, so it was deleted (output is still in $OUT_DIR)"; }
+            case "$ZIP_LIST" in
+                *"/$NATIVES_DIR/"*)
+                    rm -f "$ZIP_PATH"
+                    die "the zip held the unredacted originals, so it was deleted (output is still in $OUT_DIR)" ;;
+            esac
         fi
         printf '    zip: %s\n' "$ZIP_PATH"
         if [ "$TRIAGE" -eq 0 ] && [ -d "$OUT_DIR/$NATIVES_DIR" ]; then

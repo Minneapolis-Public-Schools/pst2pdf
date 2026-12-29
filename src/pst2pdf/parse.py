@@ -11,8 +11,10 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import json
 import logging
 import re
+from collections.abc import Iterator
 from datetime import datetime, timezone
 from email import policy
 from email.message import EmailMessage
@@ -22,7 +24,7 @@ from html import escape
 from html.parser import HTMLParser
 from pathlib import Path
 
-from . import images
+from . import images, recover
 from .model import Attachment, MessageModel, Participant  # noqa: F401
 
 log = logging.getLogger(__name__)
@@ -50,6 +52,21 @@ _READPST_ICS_NAME_RE = re.compile(r"i\d+\.ics")
 _READPST_ICS_PRODID_RE = re.compile(rb"^PRODID:LibPST v", re.MULTILINE)
 _DTSTAMP_RE = re.compile(rb"^DTSTAMP:[^\r\n]*(\r?\n)", re.MULTILINE)
 _CREATED_RE = re.compile(rb"^CREATED:(\d{8}T\d{6}Z)\r?$", re.MULTILINE)
+
+# An email attached to an email arrives as an unnamed message/rfc822 part.
+# readpst opens it with an mbox-style line that is not a header (and would end
+# the header block before it began), and separates its parts with a random
+# boundary, so its bytes change on every extraction like the .ics above.
+_MBOX_LINE_RE = re.compile(rb"\A\s*>?From [^\r\n]*\r?\n")
+_READPST_BOUNDARY_RE = re.compile(rb"(boundary-LibPST-iamunique-)(\d+)(_-_-)")
+_READPST_ICS_FILENAME_RE = re.compile(rb"(\b(?:file)?name=\"?)i\d+\.ics\b")
+# readpst's own calendar block, from its PRODID to the DTSTAMP a few lines on.
+_READPST_DTSTAMP_RE = re.compile(
+    rb"^PRODID:LibPST v[^\n]*\n(?:[^\n]*\n){0,30}?DTSTAMP:[^\r\n]*\r?\n", re.MULTILINE
+)
+#: Emails attached to emails attached to emails are followed this deep.
+MAX_EMBEDDED_DEPTH = 5
+_EMBEDDED_NAME_MAX = 100
 
 
 # ---------------------------------------------------------------------------
@@ -469,16 +486,131 @@ def stable_readpst_ics(
         content
     ):
         return filename, content
+    return READPST_ICS_NAME, _stable_dtstamp(content, date)
+
+
+def _stable_dtstamp(content: bytes, date: datetime | None) -> bytes:
     stamp: bytes | None = None
     if date is not None:
         utc = date.astimezone(timezone.utc) if date.tzinfo else date
         stamp = utc.strftime("%Y%m%dT%H%M%SZ").encode("ascii")
     elif created := _CREATED_RE.search(content):
         stamp = created.group(1)
-    content = _DTSTAMP_RE.sub(
+    return _DTSTAMP_RE.sub(
         lambda m: b"DTSTAMP:" + stamp + m.group(1) if stamp else b"", content, count=1
     )
-    return READPST_ICS_NAME, content
+
+
+#: A part of one of these types with no name and no disposition is the message
+#: body in another form. readpst gives a real attachment a disposition.
+_BODY_TYPES = frozenset({"text/plain", "text/html", "text/calendar"})
+
+
+def _unnamed(part: EmailMessage, content: bytes, number: int) -> str:
+    """A name for an attachment that has none, with the extension its bytes
+    call for, so that it is converted and an archive is opened."""
+    from .convert import detect
+
+    kind, ext = detect("", part.get_content_type(), content)
+    if not kind and content.strip() and b"\0" not in content:
+        try:
+            content.decode("utf-8")
+            kind, ext = "text", "txt"
+        except UnicodeDecodeError:
+            pass
+    return "Unnamed attachment" + (f" {number}" if number > 1 else "") + (f".{ext}" if kind and ext else "")
+
+
+def _own_parts(msg: EmailMessage) -> Iterator[EmailMessage]:
+    """The leaf parts of *msg* itself. An email attached to it is one part,
+    not descended into: ``walk()`` would hand over the attached email's body
+    and files as if they were the outer message's."""
+    if _is_embedded(msg) or not msg.is_multipart():
+        yield msg
+        return
+    for part in msg.get_payload():
+        yield from _own_parts(part)
+
+
+def _is_embedded(part: EmailMessage) -> bool:
+    return part.get_content_type() == "message/rfc822" and part.is_multipart()
+
+
+def _date(msg: EmailMessage) -> datetime | None:
+    try:
+        return parsedate_to_datetime(msg["Date"])
+    except (TypeError, ValueError):
+        return None
+
+
+def _embedded_bytes(part: EmailMessage) -> bytes:
+    """The attached email as an .eml file, the same on every extraction."""
+    verbatim = policy.default.clone(refold_source="none", cte_type="8bit")
+    raw = _MBOX_LINE_RE.sub(b"", part.get_payload(0).as_bytes(policy=verbatim), count=1)
+    numbers: dict[bytes, bytes] = {}
+    raw = _READPST_BOUNDARY_RE.sub(
+        lambda m: m[1] + numbers.setdefault(m[2], b"%d" % (len(numbers) + 1)) + m[3], raw
+    )
+    if not _READPST_ICS_PRODID_RE.search(raw):
+        return raw
+    date = _date(BytesParser(policy=policy.default).parsebytes(raw, headersonly=True))
+    raw = _READPST_ICS_FILENAME_RE.sub(lambda m: m[1] + READPST_ICS_NAME.encode("ascii"), raw)
+    return _READPST_DTSTAMP_RE.sub(lambda m: _stable_dtstamp(m[0], date), raw)
+
+
+# How readpst writes the name of every attachment that has a long one.
+_READPST_NAME_RE = re.compile(r"""^attachment;[ ]*\r?\n[ ]{8}filename\*=[^\r\n]*;\r?\n[ ]{8}filename="([^\r\n]*)"\s*$""")
+
+
+def _filename(part: EmailMessage) -> str | None:
+    """The attachment's whole name.
+
+    readpst writes it twice: percent-encoded, leaving ( ) , ' [ ] @ and others
+    that must be encoded as they are, and then in full. The email parser takes
+    the first and stops at such a character, which turned "report (1).docx"
+    into "report", a file of no known type that was never converted.
+    """
+    raw = next((str(v) for k, v in part.raw_items() if k.lower() == "content-disposition"), "")
+    found = _READPST_NAME_RE.match(raw)
+    if not found:
+        return part.get_filename()
+    name = re.sub(r"\\(.)", r"\1", found.group(1))
+    name = name.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+    # A slash separates a zip from the file inside it (organize, decisions).
+    return name.replace("/", "_")
+
+
+def _embedded_name(part: EmailMessage, subject: str) -> str:
+    """A file name for an attached email: its own when it has one, else its
+    subject. No "/", which marks a file that came out of another."""
+    name = _filename(part) or subject or "Attached message"
+    name = " ".join(re.sub(r"[/\\\x00-\x1f\x7f]", " ", name).split())
+    if name.lower().endswith(".eml"):
+        name = name[:-4]
+    return (name[:_EMBEDDED_NAME_MAX].strip() or "Attached message") + ".eml"
+
+
+def _embedded_attachments(part: EmailMessage, path: Path, depth: int) -> list[Attachment]:
+    """An email attached to an email: the email itself as an .eml file, then
+    its own attachments as ``<name>.eml/<file>``, the way a zip's files follow
+    the zip. The email's page lists them, and each is converted like any other."""
+    try:
+        raw = _embedded_bytes(part)
+    except Exception as exc:  # noqa: BLE001 - an empty file gets a placeholder and an exceptions row
+        log.warning("%s: an attached email could not be read: %s", path.name, exc)
+        return [Attachment(_embedded_name(part, ""), b"", "message/rfc822")]
+    if depth >= MAX_EMBEDDED_DEPTH:
+        log.warning("%s: emails attached to emails nest too deep; the last is not opened", path.name)
+        return [Attachment(_embedded_name(part, ""), raw, "message/rfc822")]
+    try:
+        inner = _parse_message(raw, path, "", depth + 1)
+    except Exception as exc:  # noqa: BLE001 - the outer message must survive; converting the .eml reports it
+        log.warning("%s: an attached email could not be read: %s", path.name, exc)
+        return [Attachment(_embedded_name(part, ""), raw, "message/rfc822")]
+    name = _embedded_name(part, inner.subject)
+    out = [Attachment(name, raw, "message/rfc822")]
+    out += [Attachment(f"{name}/{a.filename}", a.content, a.content_type) for a in inner.attachments]
+    return out
 
 
 def _header(msg: EmailMessage, name: str) -> str:
@@ -495,6 +627,8 @@ def _header(msg: EmailMessage, name: str) -> str:
 # Only the sender's own copy (Sent Items, usually) has it.
 READPST_BCC_HEADER = "X-libpst-forensic-bcc"
 
+_NAME_AND_ADDRESS_RE = re.compile(r"^([^<>]*)<([^<>]*)>$")
+
 
 def _display_names(value: str) -> list[str]:
     """Split a semicolon-separated MAPI display list into one name per entry."""
@@ -507,6 +641,64 @@ def _mailbox(name: str) -> str:
     if "," in name and "<" not in name:
         return '"' + name.replace('"', "") + '"'
     return name
+
+
+def _split_display_list(value: str) -> list[str]:
+    """*value* at each semicolon outside quotes and angle brackets."""
+    pieces, start, quoted, angled = [], 0, False, False
+    for i, ch in enumerate(value):
+        if ch == '"':
+            quoted = not quoted
+        elif quoted:
+            continue
+        elif ch in "<>":
+            angled = ch == "<"
+        elif ch == ";" and not angled:
+            pieces.append(value[start:i])
+            start = i + 1
+    pieces.append(value[start:])
+    return [" ".join(p.split()) for p in pieces if p.strip()]
+
+
+def _recipients(msg: EmailMessage, field_name: str) -> tuple[str, list[Participant]]:
+    """To or Cc as a header value, and as Participants.
+
+    For a message that never went over the internet, readpst writes what
+    Outlook displays: names separated by semicolons, usually without
+    addresses ("Doe, Jane; Bob Smith"). That is not an email header, and the
+    email parser kept the first name and dropped the others, from the page and
+    from the redaction word list. Such a list is read as Outlook wrote it. A
+    header with commas, or a group ("Team: a@x, b@x;"), is parsed as mail.
+    """
+    raw = next((str(v) for k, v in msg.raw_items() if k.lower() == field_name.lower()), "")
+    try:
+        # Decodes =?utf-8?...?= and joins folded lines, and reads nothing into the rest.
+        fetched = policy.default.header_fetch_parse("Subject", raw)
+        text = " ".join(str(fetched).split())
+    except Exception:  # noqa: BLE001 - a malformed header is parsed as before
+        text = ""
+    pieces = _split_display_list(text)
+    names_only = bool(pieces) and not any(c in text for c in "@<")
+    is_group = ":" in re.sub(r'"[^"]*"|<[^>]*>', "", text)
+    if is_group or not (len(pieces) > 1 or names_only):
+        header = _header(msg, field_name)
+        return header, _participants(header)
+    entries: list[str] = []
+    people: list[Participant] = []
+    for piece in pieces:
+        found = _NAME_AND_ADDRESS_RE.match(piece)
+        if found:
+            name, address = found.group(1).replace('"', "").strip(), found.group(2).strip()
+            entries.append(f"{_mailbox(name)} <{address}>" if name else address)
+            people.append(Participant(name=name, address=address.lower()))
+        elif "@" in piece:  # an address, or several with commas
+            entries.append(piece)
+            people += _participants(piece)
+        else:
+            name = piece.replace('"', "").strip()
+            entries.append(_mailbox(name))
+            people.append(Participant(name=name, address=""))
+    return ", ".join(entries), people
 
 
 def _bcc(msg: EmailMessage) -> tuple[str, list[Participant]]:
@@ -551,14 +743,37 @@ def merge_bcc(kept: MessageModel, other: MessageModel) -> None:
 
 
 def parse_eml(path: Path, folder: str = "") -> MessageModel:
-    with path.open("rb") as fh:
-        msg: EmailMessage = BytesParser(policy=policy.default).parse(fh)
+    raw = path.read_bytes()
+    model = _parse_message(raw, path, folder)
+    if recover.FILE_NAME_RE.match(path.name):
+        _add_item_header(model, raw)
+    return model
 
-    date: datetime | None
-    try:
-        date = parsedate_to_datetime(msg["Date"])
-    except (TypeError, ValueError):
-        date = None
+
+def _add_item_header(model: MessageModel, raw: bytes) -> None:
+    """What recover.py says about an item it wrote. Only its own files are
+    asked: a message from outside could carry the same header."""
+    line = raw.split(b"\r\n", 1)[0].decode("ascii", "replace")
+    name, _, value = line.partition(": ")
+    if name != recover.ITEM_HEADER:
+        return
+    item = json.loads(base64.b64decode(value))
+    if item["type"] == "Message":  # mail like any other, from a folder readpst does not visit
+        return
+    model.item_type = item["type"]
+    model.details = [(name, value) for name, value in item["details"]]
+    for name, value in model.details:
+        if name in ("Owner", "Assigned by"):  # for the redaction word list
+            is_address = "@" in value and " " not in value
+            person = Participant(name="" if is_address else value, address=value.lower() if is_address else "")
+            if person not in model.participants:
+                model.participants.append(person)
+
+
+def _parse_message(raw: bytes, path: Path, folder: str, depth: int = 0) -> MessageModel:
+    msg: EmailMessage = BytesParser(policy=policy.default).parsebytes(raw)
+    date = _date(msg)
+    parts = list(_own_parts(msg))
 
     body_part = msg.get_body(preferencelist=("html", "plain"))
     if body_part is None:
@@ -572,7 +787,7 @@ def parse_eml(path: Path, folder: str = "") -> MessageModel:
     # PDF without any network access.
     inline_cids: set[str] = set()
     has_images = bool(_IMG_RE.search(body_html))  # data: images already in the source
-    for part in msg.walk():
+    for part in parts:
         cid = (part["Content-ID"] or "").strip("<>")
         if not cid or part.is_multipart():
             continue
@@ -590,20 +805,28 @@ def parse_eml(path: Path, folder: str = "") -> MessageModel:
 
     attachments: list[Attachment] = []
     had_rtf_body = False
-    for part in msg.walk():
-        if part.is_multipart() or part is body_part:
+    unnamed = 0
+    for part in parts:
+        if part is body_part:
+            continue
+        if _is_embedded(part):
+            attachments += _embedded_attachments(part, path, depth)
             continue
         if (part["Content-ID"] or "").strip("<>") in inline_cids:
             continue
-        filename = part.get_filename()
-        if not filename and part.get_content_disposition() != "attachment":
-            continue
+        filename = _filename(part)
+        content = part.get_payload(decode=True) or b""
+        if not filename:
+            if part.get_content_disposition() is None and part.get_content_type() in _BODY_TYPES:
+                continue  # another form of the message body
+            unnamed += 1
+            filename = _unnamed(part, content, unnamed)
         if filename == RTF_BODY_NAME:
             had_rtf_body = True
             log.debug("%s: RTF body attachment skipped", path.name)
             continue
         filename, content = stable_readpst_ics(
-            filename or "attachment", part.get_payload(decode=True) or b"", date
+            filename, content, date
         )
         attachments.append(
             Attachment(
@@ -615,12 +838,13 @@ def parse_eml(path: Path, folder: str = "") -> MessageModel:
 
     subject = _header(msg, "Subject")
     from_addr = _header(msg, "From")
-    to_addrs = _header(msg, "To")
-    cc_addrs = _header(msg, "Cc")
+    to_addrs, to_people = _recipients(msg, "To")
+    cc_addrs, cc_people = _recipients(msg, "Cc")
     bcc_addrs, bcc_people = _bcc(msg)
-    participants = _participants(from_addr, to_addrs, cc_addrs)
-    have = {(p.name, p.address) for p in participants}
-    participants += [p for p in bcc_people if (p.name, p.address) not in have]
+    participants: list[Participant] = []
+    for person in [*_participants(from_addr), *to_people, *cc_people, *bcc_people]:
+        if (person.name or person.address) and person not in participants:
+            participants.append(person)
 
     return MessageModel(
         source=path,

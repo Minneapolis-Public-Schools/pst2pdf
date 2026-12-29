@@ -1,0 +1,17 @@
+{#-
+  Items the computer had too little memory or disk space for, on START HERE
+  and the attachment survey. Context: counts.shortages (list of lines).
+-#}
+  {%- if counts.shortages %}
+  <p class="found"><strong>This run is not complete. The computer ran out of memory or disk space on
+    {{ counts.shortages | length | thousands }} item{{ "" if counts.shortages | length == 1 else "s" }}.</strong> The files may be fine.
+    Do not release this output. Free some disk space or give Docker more memory, then run again:</p>
+  <ul>
+    {%- for line in counts.shortages[:20] %}
+    <li style="overflow-wrap: anywhere">{{ line }}</li>
+    {%- endfor %}
+    {%- if counts.shortages | length > 20 %}
+    <li>and {{ (counts.shortages | length - 20) | thousands }} more, in the manifest</li>
+    {%- endif %}
+  </ul>
+  {%- endif %}

@@ -25,6 +25,10 @@ be checked (see “Checking for yourself”).
   images and tracking pixels. The renderer refuses every resource that is not
   embedded in the message itself, so converting an archive never tells a
   sender that their message was opened.
+* **One attachment cannot read another message.** LibreOffice, which opens
+  files from anyone who sent mail, can open only the attachment it is
+  converting and the system’s own files. This needs a Linux kernel with
+  Landlock (5.13 or later), and the run logs a warning without it.
 * **No network code.** Nothing in `src/pst2pdf` opens a network connection.
   The only time the project touches the internet is when the Docker image is
   built (see “Where the guarantees stop”).
@@ -48,13 +52,20 @@ care:
 * **`Redaction word list.txt`** lists every sender and recipient name and
   address, Bcc recipients and the organizers and attendees of calendar items
   included.
+* **`Message list - DO NOT RELEASE.csv`** lists every message’s sender,
+  recipients (Bcc included), subject, folders and Message-ID, with its
+  attachments’ names and the reviewers’ notes. It also names every contact
+  and every item that has no page.
 * **`Pre-marked terms - DO NOT RELEASE.txt`** (with `--terms` or
   `--patterns`) lists the names and terms you asked to have marked, with
   counts.
 * **`00 START HERE.pdf`** and **`Attachment survey.pdf`** name the largest
-  attachments, and with `--search-report` they show the Purview query, which
+  attachments and the archive’s own file name, size and SHA-256, and with
+  `--search-report` they show the Purview query, which
   often names people, with the case, search and export names.
-* **`manifest.json`** records counts, file hashes and the options used. It
+* **`manifest.json`** records counts, file hashes, the archive’s file name,
+  the options used, and the build: the git commit, the Docker image’s ID and
+  the versions of the programs in it. It
   can include attachment file names, the reviewers’ notes, and with
   `--search-report` the Purview query and the case, search and export names.
   The address of whoever ran the export is never read from the report.
@@ -66,7 +77,8 @@ care:
 
 `--zip` packs the output folder into a zip beside it. That zip never includes
 the original attachments, except for a `--triage` run, whose zip is named
-“DO NOT RELEASE”.
+“DO NOT RELEASE”. The script checks the finished zip, and deletes it and stops
+if they are in it.
 
 The script’s messages in your terminal can include attachment file names in
 warnings and errors (and, with `-v`, in every log line), so your terminal’s

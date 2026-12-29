@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "pst2pdf"
-version = "1.0.0"
+version = "1.1.0"
 description = "Convert an Outlook .pst archive into Bates-numbered PDF review volumes for redaction"
 readme = "README.md"
 license = "Apache-2.0"
@@ -18,14 +18,17 @@ dependencies = [
     "Pillow>=10",
     "pillow-heif>=0.20",
     "extract-msg>=0.50",
+    "olefile>=0.46",  # savedvalues.py, and telling Office files apart
+    "compressed-rtf>=1.0.6",  # recover.py
     "icalendar>=6",
     "libpff-python>=20231205",  # calpeople.py: the people readpst leaves out of calendar items
-    "openpyxl>=3.1",
+    "pypdfium2>=4",  # spreadsheet.py: the text on the finished pages
 ]
 
 [project.optional-dependencies]
 dev = [
     "pytest>=8",
+    "openpyxl>=3.1",  # writes the workbooks the tests convert
     "markdown-it-py>=3",  # scripts/readme_docs.py
 ]
 

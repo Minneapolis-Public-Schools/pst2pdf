@@ -10,6 +10,8 @@ from __future__ import annotations
 import argparse
 import logging
 import os
+import re
+import secrets
 import sys
 import tempfile
 from collections import defaultdict
@@ -19,7 +21,7 @@ from dataclasses import dataclass, replace
 from datetime import date, datetime
 from pathlib import Path
 
-from . import __version__, archives, assemble, decisions, extract, natives, organize, parse, render, report, searchreport, survey, wordlist
+from . import __version__, archives, assemble, build, decisions, extract, messagelist, natives, organize, parse, recover, render, report, resources, searchreport, survey, wordlist
 from . import calendar as icscal
 from .model import (
     AppendixItem,
@@ -31,6 +33,7 @@ from .model import (
     NativeFile,
     Options,
     PageRange,
+    SourceFile,
 )
 
 log = logging.getLogger(__name__)
@@ -70,6 +73,9 @@ class _SerialExecutor:
             fut.set_exception(exc)
         return fut
 
+    def shutdown(self) -> None:
+        pass
+
     def __enter__(self):
         return self
 
@@ -85,6 +91,14 @@ def make_executor(jobs: int):
     return _SerialExecutor() if jobs == 1 else ProcessPoolExecutor(max_workers=jobs)
 
 
+def _contact_name(path: Path) -> str:
+    """The name on a .vcf file, for the message list."""
+    text = re.sub(r"\r?\n[ \t]", "", path.read_text("utf-8", "replace"))
+    found = re.search(r"^FN[^:\r\n]*:(.*)$", text, re.MULTILINE)
+    name = re.sub(r"\\(.)", r"\1", found.group(1)).strip() if found else ""
+    return "" if name == "(null)" else name
+
+
 def parse_tree(extract_root: Path, stats: dict) -> list[MessageModel]:
     """Parse every mail and calendar item under *extract_root* in sorted order.
 
@@ -94,6 +108,12 @@ def parse_tree(extract_root: Path, stats: dict) -> list[MessageModel]:
     calendar items) are left alone.
     """
     models: list[MessageModel] = []
+    stats["unread"] = []
+    items = recover.load_report(extract_root)
+    stats["archive_checked"] = items["checked"]
+    stats["not_shown"] = [r for r in items["not_shown"] if not r.get("contact")]
+    stats["contacts"] = [r for r in items["not_shown"] if r.get("contact")]
+    stats["skipped_non_mail"] += len(stats["contacts"])
     # readpst wraps everything in one directory named after the archive; that
     # name means nothing to the reader, so folder paths start below it.
     children = [c for c in extract_root.iterdir() if c.is_dir()]
@@ -115,9 +135,13 @@ def parse_tree(extract_root: Path, stats: dict) -> list[MessageModel]:
             else:
                 log.debug("skipping non-mail item: %s", path)
                 stats["skipped_non_mail"] += 1
+                stats["contacts"].append({
+                    "folder": folder, "type": "Contact", "subject": _contact_name(path), "reason": "contacts are not converted",
+                })
         except Exception as exc:
             log.error("failed to parse %s: %s", path, exc)
             stats["errors"] += 1
+            stats["unread"].append({"folder": folder, "file": path.name, "reason": f"{type(exc).__name__}: {exc}"})
     for model in models:
         if model.date is not None and model.date.tzinfo is not None:
             model.date = model.date.astimezone()
@@ -150,7 +174,7 @@ def _header_origin(entry: organize.Organized, seq: int, options: Options) -> dic
 
 
 def _render_fallback(
-    entry: organize.Organized, seq: int, out: Path, options: Options, stats: dict, offpage: bool = False
+    entry: organize.Organized, seq: int, out: Path, options: Options, stats: dict, offpage: bool = False, run=None
 ) -> bool:
     """Render a message whose real page failed: first as plain text under the
     same header, then as the header alone. A message never vanishes from the
@@ -158,11 +182,13 @@ def _render_fallback(
     page could not be written, which is counted as an error.
 
     *offpage* is for a page that rendered but left text outside the page:
-    the plain-text page then says so, and it is counted apart from failures."""
+    the plain-text page then says so, and it is counted apart from failures.
+    *run* is for a message the computer had too little memory for."""
+    run = run or (lambda fn, *args: fn(*args))
     for level in ("offpage" if offpage else "text", "header"):
         html = render.fallback_html(entry.model, level, **_header_origin(entry, seq, options))
         try:
-            result = render.render_pdf(html, out)
+            result = run(render.render_pdf, html, out)
         except Exception as exc:
             log.error("fallback (%s) for message %d also failed: %s", level, seq, exc)
             continue
@@ -186,20 +212,36 @@ def _render_messages(
     entries: list[organize.Organized], work: Path, jobs: int, options: Options, stats: dict
 ) -> dict[int, Path]:
     """Render every message page through the pool; returns seq -> PDF path."""
-    out_dir = work / "messages"
+    # Not a name an attachment could guess: LibreOffice is kept out of here
+    # (confine.py), and where a kernel cannot do that, this still is in the way.
+    out_dir = work / f"messages-{secrets.token_hex(8)}"
     out_dir.mkdir(parents=True, exist_ok=True)
     done: dict[int, Path] = {}
     pending: dict[Future, _Pending] = {}
     max_pending = jobs * 2
 
-    def finish(fut: Future) -> None:
+    short: list[_Pending] = []  # the computer ran out of memory or disk space: done again at the end
+    run = resources.alone if jobs > 1 else (lambda fn, *args: fn(*args))
+
+    def page(seq: int) -> str:
+        entry = entries[seq - 1]
+        return render.build_html(entry.model, **_header_origin(entry, seq, options))
+
+    def finish(fut: Future, last: bool = False) -> None:
         job = pending.pop(fut)
         try:
             result = fut.result()
         except Exception as exc:
-            log.error("failed to render message %d: %s", job.seq, exc)
-            # Fallbacks are rare, so they render inline in the parent.
-            if not _render_fallback(entries[job.seq - 1], job.seq, job.out, options, stats):
+            shortage = resources.kind(exc)
+            if shortage and not last:
+                short.append(job)
+                return
+            if shortage:
+                _note_shortage(stats, shortage, job.seq, entries[job.seq - 1].model)
+            log.error("failed to render message %d: %s", job.seq, exc or type(exc).__name__)
+            # Fallbacks are rare, so they render inline in the parent, except
+            # where the parent could be killed for the memory they take.
+            if not _render_fallback(entries[job.seq - 1], job.seq, job.out, options, stats, run=run if shortage else None):
                 stats["errors"] += 1
                 return
         else:
@@ -213,39 +255,82 @@ def _render_messages(
             log.info("wrote message %d", job.seq)
         done[job.seq] = job.out
 
-    with make_executor(jobs) as pool:
-        for seq, entry in enumerate(entries, start=1):
-            html = render.build_html(entry.model, **_header_origin(entry, seq, options))
+    pool = make_executor(jobs)
+    try:
+        for seq in range(1, len(entries) + 1):
+            html = page(seq)
             out = out_dir / f"{seq:05d}.pdf"
-            fut = pool.submit(render.render_pdf, html, out)
+            try:
+                fut = pool.submit(render.render_pdf, html, out)
+            except BrokenProcessPool:  # a worker was killed: what it held is in *short* or on its way there
+                pool.shutdown()
+                pool = make_executor(jobs)
+                fut = pool.submit(render.render_pdf, html, out)
             pending[fut] = _Pending(seq, out)
             if len(pending) >= max_pending:
                 for f in wait(pending, return_when=FIRST_COMPLETED)[0]:
                     finish(f)
         for f in wait(pending, return_when=ALL_COMPLETED)[0]:
             finish(f)
+    finally:
+        pool.shutdown()
+    for job in short:  # one at a time, with nothing else running
+        fut = Future()
+        try:
+            fut.set_result(run(render.render_pdf, page(job.seq), job.out))
+        except Exception as exc:
+            fut.set_exception(exc)
+        pending[fut] = job
+        finish(fut, last=True)
     return done
+
+
+def _note_shortage(stats: dict, kind: str, seq: int, model: MessageModel, filename: str = "") -> None:
+    """The run goes on, so that the hours before are not lost, but it ends
+    with an error and START HERE says that it is not complete."""
+    what = f"“{filename}”, attached to message {seq}" if filename else f"message {seq}, shown without its layout"
+    line = f"{what} ({model.subject or 'no subject'}): out of {'disk space' if kind == resources.DISK else 'memory'}"
+    stats["shortages"].append(line)
+    stats["errors"] += 1
+    log.error("%s", line)
 
 
 def _apply_decisions(entries, options: Options, stats: dict) -> dict[str, decisions.Withheld | decisions.Omitted]:
     """The reviewers' decisions (--decisions): which attachment bytes to withhold.
-    Records every rule and what it matched for the manifest, and warns about
-    a rule that matched nothing (a typo in a pattern would otherwise withhold
-    less than the reviewers asked for, silently)."""
+    Records every rule and what it matched for the manifest. An omit or latest
+    row that matched nothing stops a production run: with a typo in it, the
+    file it was meant for would be produced in full. A survey or triage run
+    releases nothing, so it goes on and reports the row, as a production run
+    does when told to go on."""
     if not options.decisions_file:
         return {}
     rules = decisions.load(options.decisions_file)
+    if not (options.survey or options.triage):
+        decisions.check_notes(rules, options.decisions_file)
     outcome = decisions.apply(entries, rules)
     stats["decision_rules"] = rules
     stats["decision_outcome"] = outcome
-    for rule in outcome.unmatched(rules):
-        log.warning("decisions row %d (%s) matched no attachment", rule.line, rule.filename or rule.sha256)
+    unmatched = outcome.unmatched(rules)
+    stats["decisions_unmatched"] = decisions.describe_unmatched(entries, unmatched)
+    stats["decisions_undecided"] = decisions.describe_undecided(rules)
+    if not (options.survey or options.triage or options.allow_unmatched_decisions):
+        stopping = [r for r in unmatched if r.decision != "produce"]
+        if stopping:
+            one = len(stopping) == 1
+            lines = decisions.describe_unmatched(entries, stopping)
+            raise decisions.Unmatched(
+                f"{len(stopping):,} row{'' if one else 's'} of the decisions file matched no attachment, so what "
+                f"{'it was' if one else 'they were'} meant to leave out would have been produced. No volumes were written.\n"
+                + "".join(f"  {line}\n" for line in lines)
+                + f"Correct the file and run again. If this is expected (one decisions file for several archives, say), "
+                f"add {decisions.OVERRIDE}."
+            )
     stats["decisions"] = {
         "file_sha256": report.sha256_file(options.decisions_file),
         "rules": [
             {
                 "line": r.line,
-                "decision": r.decision,
+                "decision": r.decision or None,
                 "filename": r.filename or None,
                 "sha256": r.sha256 or None,
                 "note": r.note or None,
@@ -257,6 +342,12 @@ def _apply_decisions(entries, options: Options, stats: dict) -> dict[str, decisi
         ],
     }
     return outcome.withheld
+
+
+def _withheld_result(att, why: decisions.Withheld | decisions.Omitted, options: Options) -> ConvertedAttachment:
+    return ConvertedAttachment(
+        att, "withheld", "none", None, 0, why.reason(options.withheld_by), why.summary(), decision=why.rule.decision
+    )
 
 
 def _convert_attachments(
@@ -275,10 +366,7 @@ def _convert_attachments(
         for att in entry.model.attachments:
             why = (withheld or {}).get(att.sha256)
             if why is not None:
-                results.setdefault(
-                    att.sha256,
-                    ConvertedAttachment(att, "withheld", "none", None, 0, why.reason(options.withheld_by), why.summary(), why.rule.decision),
-                )
+                results.setdefault(att.sha256, _withheld_result(att, why, options))
     if options.triage:
         # Nothing is converted: each attachment is written as the original file.
         for entry in entries:
@@ -310,44 +398,78 @@ def _convert_attachments(
                     futures[att.sha256] = converter.submit(att)
         for digest, fut in futures.items():
             results[digest] = fut.result()
+        again = [r.attachment for r in results.values() if r.shortage]
+        if again:
+            stage(f"Converting again {len(again):,} attachment{'' if len(again) == 1 else 's'} the computer ran out of memory or disk space for")
+        for att in again:
+            results[att.sha256] = converter.retry(att)
+        if stats is not None:
+            _note_short_attachments(entries, results, stats)
         if stats is not None:
             stats["blocked_urls"] += converter.blocked_urls
     return results
 
 
+def _note_short_attachments(entries, results: dict[str, ConvertedAttachment], stats: dict) -> None:
+    """One line per file, with the first message that carried it."""
+    seen = set()
+    for seq, entry in enumerate(entries, start=1):
+        for att in entry.model.attachments:
+            if results[att.sha256].shortage and att.sha256 not in seen:
+                seen.add(att.sha256)
+                _note_shortage(stats, results[att.sha256].shortage, seq, entry.model, att.filename or "no name")
+
+
 def _expand_zips(entries, options: Options) -> dict[int, dict[str, str]]:
     """Expand zip attachments in place. Returns, per seq, the zip filenames
-    that gained entries mapped to the notes about what was skipped inside."""
+    that gained entries or lost any, mapped to the notes about what was
+    skipped inside."""
     containers: dict[int, dict[str, str]] = {}
     for seq, entry in enumerate(entries, start=1):
         if not any(archives.looks_like_zip(a) for a in entry.model.attachments):
             continue
-        before = [a.filename for a in entry.model.attachments]
+        # Zips only: an attached email's files are named "<email>.eml/<file>"
+        # too, and the email is a page of its own, not a container.
+        before = [a.filename for a in entry.model.attachments if archives.looks_like_zip(a)]
         entry.model.attachments, notes = archives.expand_all(entry.model.attachments, options.attachment_max_bytes)
         for zip_name, skipped in notes.items():
             log.warning("%s: %s", zip_name, "; ".join(skipped))
         after = [a.filename for a in entry.model.attachments]
         for name in before:
-            if any(a.startswith(name + "/") for a in after):
+            if name in notes or any(a.startswith(name + "/") for a in after):
                 containers.setdefault(seq, {})[name] = "\n".join(notes.get(name, []))
     return containers
 
 
-def _mark_containers(bundles: list[MessageBundle], containers: dict[int, dict[str, str]]) -> None:
+def _mark_containers(bundles: list[MessageBundle], containers: dict[int, dict[str, str]], options: Options) -> None:
     """A zip that was expanded is a container, not a conversion failure: its
-    cover sheet says where its files are, and it is not an exception."""
+    cover sheet says where its files are, and it is an exception only when
+    some file inside could not be shown. One that gave no file at all stays a
+    placeholder, which then says why."""
     for bundle in bundles:
         names = containers.get(bundle.seq)
         if not names:
             continue
         for entry in bundle.attachments:
+            if entry.converted is not None and entry.converted.status == "withheld":
+                continue  # its note says why; "its files follow" would be untrue
+            if entry.filename in names and not report.container_children(entry, bundle):
+                if entry.converted is not None and entry.converted.status == "placeholder" and options.convert_attachments:
+                    entry.converted = replace(
+                        entry.converted, reason="none of the files inside this zip archive could be shown\n" + names[entry.filename]
+                    )
+                continue
             if entry.filename in names and entry.converted is not None and entry.duplicate_of is None:
                 entry.converted = replace(
                     entry.converted, status="container", pdf_path=None, page_count=0, reason=names[entry.filename]
                 )
 
 
-def _build_bundles(entries, message_pdfs, converted, options: Options) -> list[MessageBundle]:
+def _build_bundles(entries, message_pdfs, converted, options: Options, withheld_slots=None) -> list[MessageBundle]:
+    """*withheld_slots*: (seq, index) -> why, for the slots a decision covers.
+    A file inside a withheld zip is withheld there even when the same bytes
+    are produced where another message carried them."""
+    withheld_slots = withheld_slots or {}
     first_seen: dict[str, tuple[int, int]] = {}  # sha256 -> (seq, index) of first copy
     bundles: list[MessageBundle] = []
     for seq, entry in enumerate(entries, start=1):
@@ -368,6 +490,9 @@ def _build_bundles(entries, message_pdfs, converted, options: Options) -> list[M
             digest = att.sha256
             duplicate_of = None
             conv: ConvertedAttachment | None = converted[digest]
+            why = withheld_slots.get((seq, index))
+            if why is not None:
+                conv = _withheld_result(att, why, options)
             # A withheld copy gets its own note in every message that carried
             # it, not a cross-reference to another message's note. So does a
             # triage slot: its page names the file directly.
@@ -375,7 +500,7 @@ def _build_bundles(entries, message_pdfs, converted, options: Options) -> list[M
             if options.dedup_attachments and not own_page and digest in first_seen and first_seen[digest][0] != seq:
                 duplicate_of = first_seen[digest][0]
                 conv = None
-            else:
+            elif conv is None or conv.status != "withheld":
                 first_seen.setdefault(digest, (seq, index))
             bundle.attachments.append(
                 AttachmentEntry(
@@ -425,6 +550,8 @@ def _assign_appendix(
     by_key: dict[object, AppendixItem] = {}
     for bundle in sorted(bundles, key=lambda b: b.seq):
         for entry in bundle.attachments:
+            if entry.converted is not None and entry.converted.status == "withheld":
+                continue
             conv = converted.get(entry.sha256)
             if not _appendix_eligible(conv, options):
                 continue
@@ -551,7 +678,9 @@ def _render_attachment_pages(
 def _first_copy(bundles_by_seq: dict[int, MessageBundle], entry: AttachmentEntry) -> tuple[MessageBundle, AttachmentEntry]:
     first_bundle = bundles_by_seq[entry.duplicate_of]  # type: ignore[index]
     for cand in first_bundle.attachments:
-        if cand.sha256 == entry.sha256 and cand.duplicate_of is None:
+        if cand.sha256 != entry.sha256 or cand.duplicate_of is not None:
+            continue
+        if cand.converted is None or cand.converted.status != "withheld":  # not the copy inside a withheld zip
             return first_bundle, cand
     raise RuntimeError(f"cross-reference target for {entry.filename} not found in message {entry.duplicate_of}")
 
@@ -636,13 +765,14 @@ def build_volumes(extract_root: Path, output_dir: Path, options: Options, work: 
         "messages_found", "messages", "duplicates_removed", "calendar_items", "calendar_without_people",
         "messages_with_images", "attachments", "attachments_converted",
         "attachments_crossref", "attachments_exceptions", "attachments_withheld", "attachments_omitted",
-        "attachments_containers", "attachments_native",
+        "attachments_containers", "attachments_containers_partial", "attachments_native",
         "skipped_non_mail", "rtf_fallbacks", "render_fallbacks", "offpage_fallbacks", "offpage_text",
         "blocked_urls", "errors",
     ):
         stats[key] = 0
     render.offpage_count = 0
     stats["render_failures"] = []
+    stats["shortages"] = []
     stats["started"] = datetime.now().astimezone()
 
     stage("Reading messages")
@@ -654,23 +784,26 @@ def build_volumes(extract_root: Path, output_dir: Path, options: Options, work: 
     entries = organize.organize(models, options)
     stats["messages"] = len(entries)
     stats["duplicates_removed"] = len(models) - len(entries)
+    stats["other_items"] = sum(1 for e in entries if e.model.item_type)
     # As with "messages", what the volumes hold, not what the archive held.
     shown = [e.model for e in entries if e.model.kind == "calendar"]
     stats["calendar_items"] = len(shown)
     stats["calendar_without_people"] = sum(1 for m in shown if not m.participants)
     containers = _expand_zips(entries, options) if options.expand_zips else {}
 
+    withheld = _apply_decisions(entries, options, stats)  # first: it can stop the run
+
     stage("Rendering message pages")
     message_pdfs = _render_messages(entries, work, jobs, options, stats)
-
-    withheld = _apply_decisions(entries, options, stats)
 
     stage("Listing attachments" if options.triage else "Converting attachments")
     converted = _convert_attachments(entries, options, work, withheld, stats)
 
-    bundles = _build_bundles(entries, message_pdfs, converted, options)
+    outcome = stats.get("decision_outcome")
+    bundles = _build_bundles(entries, message_pdfs, converted, options, outcome.slots if outcome else None)
+    stats["messages_missing"] = len(entries) - len(bundles) + len(stats["unread"]) + len(stats["not_shown"])
     appendix = _assign_appendix(bundles, converted, options)
-    _mark_containers(bundles, containers)
+    _mark_containers(bundles, containers, options)
     files = natives.assign_ids(bundles) if options.triage else []
     # Same rule as the index's Pict. column (embedded images or an image attachment).
     stats["messages_with_images"] = sum(1 for b in bundles if report.has_picture(b))
@@ -684,6 +817,7 @@ def build_volumes(extract_root: Path, output_dir: Path, options: Options, work: 
                 stats["attachments_crossref"] += 1
             elif status == "container":
                 stats["attachments_containers"] += 1
+                stats["attachments_containers_partial"] += bool(entry.converted.reason)
             elif status == "withheld":
                 stats["attachments_omitted" if entry.converted.decision == "omit" else "attachments_withheld"] += 1
             elif status == "native":
@@ -739,9 +873,14 @@ def build_volumes(extract_root: Path, output_dir: Path, options: Options, work: 
     else:
         stage("Writing guide, word list, and manifest")
         wordlist.write([e.model for e in entries], output_dir)
+        messagelist.write(
+            entries, bundles, plan, options, output_dir, stats["render_failures"], stats["unread"],
+            [*stats["not_shown"], *stats["contacts"]],
+        )
         if options.keep_natives:
             natives.write_kept(bundles, output_dir)
     stats["finished"] = datetime.now().astimezone()
+    stats["uncleaned"] = report.describe_flaws(bundles, plan, options)
     report.write_start_here(output_dir, options, stats, plan, files)
     stats["offpage_text"] = render.offpage_count
     stats["manifest"] = str(
@@ -802,6 +941,7 @@ def _finish_survey(
     plan = _survey_plan(bundles, options, work, stats, appendix)
     budget = survey.measure(bundles, options, plan, render_failures=len(stats["render_failures"]))
     stats["page_budget"] = budget
+    stats["uncleaned"] = report.describe_flaws(bundles, None, options)
 
     stage("Writing the attachment survey")
     stats["finished"] = datetime.now().astimezone()
@@ -880,6 +1020,7 @@ def build_parser() -> argparse.ArgumentParser:
     content.add_argument("--no-dedup-attachments", dest="dedup_attachments", action="store_false", help="repeat identical attachments in full instead of cross-referencing")
     content.add_argument("--no-convert-attachments", dest="convert_attachments", action="store_false", help="placeholder pages instead of converted attachments")
     content.add_argument("--decisions", type=Path, metavar="FILE", help=f"the reviewers' decisions: a --survey run's '{survey.SURVEY_CSV_NAME}' or a --triage run's '{natives.INDEX_CSV_NAME}', with its decision column filled in ('latest' keeps only the most recent copy of a recurring report and withholds the rest, each with a note; 'omit', which needs a note, leaves the attachment out and prints the note in its place)")
+    content.add_argument(decisions.OVERRIDE, action="store_true", help="go on when an 'omit' or 'latest' row of the decisions file matches no attachment, and list the row on START HERE (default: stop before writing anything, since a typo would produce the file)")
     content.add_argument("--withheld-by", default="", metavar="NAME", help="who withheld the earlier copies a 'latest' decision covers, as their notes and the exceptions table name them: 'withheld at the direction of NAME' (default: 'withheld at the reviewer's direction')")
     content.add_argument("--keep-natives", action="store_true", help=f"also write original attachment files to '{natives.NATIVES_DIR_NAME}/'")
     content.add_argument("--no-expand-zips", dest="expand_zips", action="store_false", help="leave zip attachments unexpanded (a page listing their contents instead)")
@@ -912,6 +1053,7 @@ def options_from_args(args: argparse.Namespace) -> Options:
         expand_zips=args.expand_zips,
         terms_file=args.terms,
         decisions_file=args.decisions,
+        allow_unmatched_decisions=args.allow_unmatched_decisions,
         withheld_by=" ".join(args.withheld_by.split()),
         patterns=[p.strip().lower() for p in args.patterns.split(",") if p.strip()],
         student_id_regex=args.student_id_regex,
@@ -969,7 +1111,7 @@ def _print_volume_summary(stats: dict) -> None:
     if stats.get("offpage_fallbacks"):
         print(f"Messages shown unformatted because their layout put text outside the page: {stats['offpage_fallbacks']}")
     if stats.get("offpage_text"):
-        print(f"Pages still carrying text or images outside the page edge: {stats['offpage_text']} (the -v log names them)")
+        print(f"Pages still carrying text or images outside the page edge: {stats['offpage_text']} (attachments are named below, other pages in the -v log)")
     cov = stats.get("coverage")
     if cov is not None:
         print(f"Redaction marks added: {cov.total}")
@@ -1062,7 +1204,9 @@ def main(argv: list[str] | None = None) -> int:
         if not args.decisions.is_file():
             parser.error(f"decisions file not found: {args.decisions}")
         try:
-            decisions.load(args.decisions)  # a bad row stops the run now, not after an hour of conversion
+            rules = decisions.load(args.decisions)  # a bad row stops the run now, not after an hour of conversion
+            if not (args.survey or args.triage):
+                decisions.check_notes(rules, args.decisions)
         except ValueError as exc:
             parser.error(str(exc))
     try:
@@ -1084,7 +1228,7 @@ def main(argv: list[str] | None = None) -> int:
     if not args.request_id:
         print(
             f"No --request-id given: using '{options.request_id}' on START HERE and in the PDF titles "
-            "(the archive's file name is never used, since it could be a person's name)",
+            "(the archive's file name is not used for that, since it could be a person's name)",
             file=sys.stderr,
         )
     if options.survey:
@@ -1109,9 +1253,17 @@ def main(argv: list[str] | None = None) -> int:
     args.output_dir.mkdir(parents=True, exist_ok=True)
 
     def run(work: Path) -> dict:
+        stage("Recording the archive's SHA-256")
+        before = args.pst.stat()
+        source = SourceFile(name=args.pst.name, size=before.st_size, sha256=report.sha256_file(args.pst))
         stage("Extracting messages from the archive")
         extract_root = extract.extract_pst(args.pst, work / "extract")
-        return build_volumes(extract_root, args.output_dir, options, work / "build")
+        after = args.pst.stat()
+        if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
+            raise extract.ExtractError(f"{args.pst.name} changed while it was being read; run again once nothing is writing to it")
+        stats = build_volumes(extract_root, args.output_dir, replace(options, source=source), work / "build")
+        stats["source"] = source
+        return stats
 
     try:
         if args.work_dir is not None:
@@ -1123,10 +1275,19 @@ def main(argv: list[str] | None = None) -> int:
     except extract.ExtractError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
-    except BrokenProcessPool:
+    except decisions.Unmatched as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    except Exception as exc:
+        short = resources.kind(exc)
+        if not short:
+            raise
+        log.debug("out of %s", short, exc_info=True)
         print(
-            "error: a PDF render worker process died unexpectedly; "
-            "retry with --jobs 1 to isolate the offending message",
+            "error: the disk is full, so this output is not complete. Free some space and run again"
+            if short == resources.DISK
+            else "error: the computer ran out of memory, so this output is not complete. Give Docker more memory, "
+            "or use --jobs 1, which needs less, and run again",
             file=sys.stderr,
         )
         return 2
@@ -1137,6 +1298,31 @@ def main(argv: list[str] | None = None) -> int:
         _print_triage_summary(stats)
     else:
         _print_volume_summary(stats)
+    if stats.get("decisions_unmatched"):
+        print(f"Decision rows that matched no attachment: {len(stats['decisions_unmatched']):,}")
+        for line in stats["decisions_unmatched"]:
+            print(f"  {line}")
+    if stats.get("decisions_undecided"):
+        print(f"Decision rows with a note but no decision: {len(stats['decisions_undecided']):,}")
+        for line in stats["decisions_undecided"]:
+            print(f"  {line}")
+    if stats.get("shortages"):
+        print(f"NOT COMPLETE: the computer ran out of memory or disk space on {len(stats['shortages']):,} item{'' if len(stats['shortages']) == 1 else 's'}. "
+              "Free some disk space or give Docker more memory, and run again:")
+        for line in stats["shortages"]:
+            print(f"  {line}")
+    if stats.get("uncleaned"):
+        print(f"Attachments whose pages may hold something nobody can see: {len(stats['uncleaned']):,}. Check them before release:")
+        for line in stats["uncleaned"]:
+            print(f"  {line}")
+    if stats.get("attachments_containers_partial"):
+        print(f"Zip archives with files that could not be shown: {stats['attachments_containers_partial']:,}")
+    if stats.get("messages_missing"):
+        print(f"Items not in the volumes: {stats['messages_missing']:,}")
+    if not stats.get("archive_checked", True):
+        print("Could not check the archive for items left out: compare the counts with the export report")
+    print(f"Archive SHA-256: {stats['source'].sha256}")
+    print(f"Made with: {build.summary()}")
     return 1 if stats["errors"] else 0
 
 

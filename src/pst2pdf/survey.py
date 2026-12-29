@@ -21,7 +21,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from . import render, searchreport
+from . import build, render, searchreport
 from .model import AttachmentSize, MessageBundle, Options, PageBudget, Plan, TypeTotal, WhatIf
 
 SURVEY_PDF_NAME = "Attachment survey.pdf"
@@ -164,7 +164,7 @@ def measure(
                 options.convert_attachments
                 and entry.duplicate_of is None
                 and conv is not None
-                and conv.status == "placeholder"
+                and (conv.status == "placeholder" or (conv.status == "container" and conv.reason))
             ):
                 exceptions += 1
             size = sizes.get(entry.sha256)
@@ -184,8 +184,13 @@ def measure(
                     first_seq=bundle.seq,
                     first_date=bundle.model.date,
                 )
+            withheld = conv is not None and conv.status == "withheld"
+            if size.status == "withheld" and conv is not None and not withheld:
+                # Withheld inside a zip, but attached to this message on its own.
+                size.status, size.method, size.pages, size.full_copies = conv.status, conv.method, content, 0
+                size.reason = (conv.reason or "").strip() if conv.status == "placeholder" else ""
             size.copies += 1
-            if full:
+            if full and (not withheld or size.status == "withheld"):
                 size.full_copies += 1
 
     ranked = sorted(sizes.values(), key=lambda a: (-a.pages_in_volumes, -a.pages, a.first_seq, a.filename.lower()))
@@ -364,12 +369,34 @@ def manifest_section(budget: PageBudget) -> dict[str, Any]:
 # --- CSV --------------------------------------------------------------------
 
 
+def source_context(options: Options) -> dict[str, Any] | None:
+    """For _source.html: the archive behind this run."""
+    src = options.source
+    if src is None:
+        return None
+    return {"name": src.name, "size": render.human_size(src.size), "bytes": src.size, "sha256": src.sha256}
+
+
 def excel_cell(value: Any) -> Any:
     """Attachment names come from strangers. A cell Excel would read as a
     formula (=, +, -, @, or a leading tab/return) is prefixed with a quote."""
     if isinstance(value, str) and value[:1] in ("=", "+", "-", "@", "\t", "\r"):
         return "'" + value
     return value
+
+
+def carried_rows(rules, listed: set[str], outcome) -> list[dict]:
+    """The decision rows that belong to no attachment's own row: a filename or
+    a pattern, or a sha256 that is not in this archive."""
+    matched = outcome.matched if outcome is not None else {}
+    return [
+        {
+            "filename": r.filename, "sha256": r.sha256, "decision": r.decision, "note": r.note,
+            "outcome": "matched no attachment" if matched.get(r.line) == 0 else "",
+        }
+        for r in rules
+        if r.sha256 not in listed
+    ]
 
 
 def build_csv(budget: PageBudget, rules=None, outcome=None) -> str:
@@ -379,7 +406,7 @@ def build_csv(budget: PageBudget, rules=None, outcome=None) -> str:
     added by hand (a filename or a pattern) follow at the end, and the
     outcome column says what each decision did."""
     rules = list(rules or [])
-    by_sha = {r.sha256: r for r in rules if r.sha256}
+    by_sha = {r.sha256: r for r in sorted(rules, key=lambda r: bool(r.decision)) if r.sha256}  # a decision over a bare note
     results = outcome.results() if outcome is not None else {}
     buf = io.StringIO()
     writer = csv.writer(buf, lineterminator="\r\n")
@@ -410,10 +437,8 @@ def build_csv(budget: PageBudget, rules=None, outcome=None) -> str:
                 )
             ]
         )
-    for rule in rules:
-        if not rule.sha256:
-            row = {"filename": rule.filename, "decision": rule.decision, "note": rule.note}
-            writer.writerow([excel_cell(row.get(col, "")) for col in CSV_COLUMNS])
+    for row in carried_rows(rules, {a.sha256 for a in budget.attachments}, outcome):
+        writer.writerow([excel_cell(row.get(col, "")) for col in CSV_COLUMNS])
     return buf.getvalue()
 
 
@@ -455,6 +480,9 @@ def build_survey_html(options: Options, budget: PageBudget, stats: Any = None) -
     return render.build_template(
         "survey.html",
         request_id=options.request_id,
+        source=source_context(options),
+        build=build.describe(),
+        build_summary=build.summary(),
         prepared=_day(get("started", None)),
         budget=budget,
         top=_top_context(budget, REPORT_TOP),
@@ -476,6 +504,7 @@ def build_survey_html(options: Options, budget: PageBudget, stats: Any = None) -
         dedup_attachments=options.dedup_attachments,
         convert_attachments=options.convert_attachments,
         settings=_settings(options),
+        counts={"uncleaned": get("uncleaned", []), "shortages": get("shortages", []), "archive_checked": get("archive_checked", True), "decisions_unmatched": get("decisions_unmatched", []), "decisions_undecided": get("decisions_undecided", [])},
         csv_name=SURVEY_CSV_NAME,
         search=searchreport.context(options.search_report),
     )

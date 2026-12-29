@@ -54,7 +54,8 @@ cli.py       orchestration and flags
 7. `premark.apply(volume_paths, terms, options)` when a term list or patterns
    were given (appendix volumes included), then `report.write_premark_detail`
    for the per-term file.
-8. `wordlist.write`, `report.write_start_here`, `report.write_manifest`.
+8. `wordlist.write`, `messagelist.write`, `report.write_start_here`,
+   `report.write_manifest`.
    The exceptions table is not a file of its own: step 5 renders it as front
    matter behind the index.
 9. (Removed: `--separate` wrote the legacy per-message tree. It is now an
@@ -78,6 +79,7 @@ cli.py       orchestration and flags
 ├── Attachments 01 of 02.pdf       (only with --appendix-over: long attachments, one sheet each)
 ├── Redaction word list.txt
 ├── Pre-marked terms - DO NOT RELEASE.txt   (only with --terms or --patterns)
+├── Message list - DO NOT RELEASE.csv
 ├── manifest.json
 └── Original attachments - DO NOT RELEASE/   (only with --keep-natives; the wrapper never zips it)
 ```
@@ -110,7 +112,9 @@ With `--survey`:
   `MessageModel`: `message_id`, `in_reply_to`, `references`, `thread_index`,
   `participants` (via `email.utils.getaddresses` over From/To/Cc, names
   stripped of quotes, addresses lowercased), `has_images`, `content_hash`,
-  `bcc_addrs`. readpst never writes a `Bcc:` header: it writes the
+  `bcc_addrs`. Attachment names go through `parse._filename`, since
+  readpst’s `filename*=` is cut short by the email parser at characters such
+  as `(`. readpst never writes a `Bcc:` header: it writes the
   message’s PR_DISPLAY_BCC (display names, `;`-separated, no addresses) as
   `X-libpst-forensic-bcc`. `bcc_addrs` is a real `Bcc:` header if there is
   one, then each of those names, quoted when it holds a comma, comma-joined
@@ -160,8 +164,10 @@ With `--survey`:
 * `organize(models, options) -> list[Organized]` where
   `Organized = (model, folders, thread_id)` as a small dataclass defined in
   organize.py.
-* Message dedup (when `options.dedup_messages`): key is `message_id`, falling
-  back to `content_hash`. Keep the first in sorted-source order. Collect every
+* Message dedup (when `options.dedup_messages`): key is `message_id` with a
+  loose body fingerprint, falling back to `content_hash`, plus the name and
+  sha256 of every attachment in any order. Copies whose attachments differ are
+  all kept, since only one copy is shown. Keep the first in sorted-source order. Collect every
   folder in `folders`. Carry `bcc_addrs` from any duplicate onto the kept copy
   (`parse.merge_bcc`): only the sender’s copy records them, and an Inbox copy
   sorts before Sent Items.
@@ -188,8 +194,11 @@ With `--survey`:
     bytes are converted once per run.
   * `render_message: Callable[[MessageModel], Path]` is supplied by cli.py so
     nested `.eml`/`.msg` attachments are rendered by the same template
-    (attachments *of* nested messages are listed on that message’s header but
-    not converted, one level only).
+    (attachments *of* an attached `.eml`/`.msg` file are listed on that
+    message’s header but not converted. An email the archive holds inside
+    another, a `message/rfc822` part, is different: parse.py turns it into a
+    `<subject>.eml` attachment followed by its files as
+    `<subject>.eml/<file>`, up to five levels deep).
   * Dispatch by extension first, then by content type, then by magic bytes.
     An Office name (from either) is checked against the bytes before it is
     trusted: a legacy name (doc dot xls xlt ppt pps) needs the OLE2
@@ -203,12 +212,16 @@ With `--survey`:
       `soffice --headless --convert-to pdf`, one fresh
       `-env:UserInstallation=file://<tmp>` per call so parallel runs do not
       collide, `timeout` from options, killed on expiry → placeholder
-      “conversion timed out”.
+      “conversion timed out”. Workbooks (`spreadsheet.EXTS`) go through
+      `spreadsheet.py` first, see below.
     * Images: png jpg jpeg gif bmp tif tiff webp → Pillow → single- or
       multi-page PDF fit to Letter with margins, one page per frame.
     * pdf → pypdf pass-through that drops JavaScript, embedded files, form
-      fields (flattened where possible, otherwise removed), and all
-      annotations except none. Encrypted → placeholder “password protected”.
+      fields and all annotations. `_flatten_annotations` first draws every
+      visible appearance stream except those of links and popups into the page
+      (a highlight always with Multiply, so it cannot cover the words), and
+      `pdfnotes.collect` lists what the page then does not show for a page
+      `_add_pages` puts at the end. Encrypted → placeholder “password protected”.
     * txt csv log md json xml → `textpdf.render_text_pdf` (reportlab): the
       page the WeasyPrint `<pre>` made (Letter, 0.75 in margins plus the
       6 pt body margin, DejaVu Sans Mono 8.5 pt, 59 lines, wrapped at spaces
@@ -318,6 +331,48 @@ Letter size, the same font as messages, `font-variant-ligatures: none`,
   much was collected, and a folder name is whatever the mailbox owner typed.
   Header values get `white-space: nowrap; overflow-wrap: normal` so a name never
   wraps mid-way. Long recipient lists wrap between addresses only.
+
+### recover.py
+
+* `ReadpstLog(path)` is a context manager around the readpst call. `args` go
+  on its command line, and `seen`, `written` and `attached` are node IDs.
+* `recover(pst, tree, seen)` runs `python -m pst2pdf.recover`, which prints one
+  JSON line per item, and never raises. It adds `item-<node ID>.eml` files to
+  the tree and writes `{"checked", "not_shown"}` beside it, which
+  `load_report(tree)` returns to `cli.parse_tree`.
+* `MessageModel.item_type` and `details` come from these files only. They are
+  shown in the page header and count in `organize.dedup_key`.
+
+### messagelist.py
+
+* `write(entries, bundles, plan, options, output_dir, render_failures, unread)`
+  writes `Message list - DO NOT RELEASE.csv` in a production run. It walks
+  `entries`, not `bundles`, so a message with no page still has a row, and
+  ends with the items `cli.parse_tree` could not parse (`stats["unread"]`).
+  Page labels are left out with `--no-bates`. `volume_page` is always given.
+* `Options.source` (`SourceFile`: name, size, sha256) is filled by `cli.main`
+  before extraction, which fails if the file’s size or time changed meanwhile.
+  `_source.html` prints it on START HERE and the survey, and the manifest has
+  a `source` block. It never goes in a volume.
+* `resources.py` tells a shortage from a bad file: `kind(exc)` is `memory`
+  (a killed worker breaks its whole pool, `MemoryError`), `disk` (`ENOSPC`,
+  or any failure with under 32 MB free) or empty. The converter returns such a
+  file as a placeholder with `shortage` set, and `_convert_attachments` calls
+  `Converter.retry` for each once the others are done: one at a time, each
+  layout in a process of its own. `_render_messages` does the same for message
+  pages. What fails again goes in `stats["shortages"]`, counts as an error
+  (exit status 1) and is printed by `_shortage.html`. A shortage anywhere else
+  ends the run with status 2.
+* A zip with files that could not be read keeps status `container` and its
+  notes in `reason`, which gives it a row in the exceptions table. One that
+  gave no file at all stays a placeholder.
+* `build.describe()` is the manifest’s `build` block, and `_build.html` prints
+  its version, commit, code hash and image ID on START HERE and the survey.
+  The code hash is worked out from the running package. The commit and image
+  ID come from the wrapper in `PST2PDF_COMMIT` (ending in `-modified` when the
+  code differs from it) and `PST2PDF_IMAGE_ID`, are checked against a pattern,
+  and are null when missing. The wrapper leaves the commit out when it has no
+  source fingerprint, since nothing then ties the image to the checkout.
 
 ### wordlist.py
 
@@ -454,7 +509,7 @@ terms or patterns; it notes on stderr that `--terms`, `--patterns` and
   readpst. Skip (not fail) when they are missing, as the existing render
   tests do. Pypdf, pdfplumber, reportlab and Pillow are pure Python or wheel
   installs and are always available. Test against them for real.
-* The Docker image is the integration environment, and `pip install pytest` there
+* The Docker image is the integration environment, and `pip install pytest openpyxl` there
   needs the network flag dropped.
 * Regression-test against a real archive kept outside the repository. Never
   copy its contents into tests, fixtures, or reports.
@@ -472,9 +527,68 @@ are the deliberate departures, recorded so the contract stays honest.
   `pillow-heif` when installed.
 * **`Converter`** also exposes `submit()`, `convert_all()`, `close()` and the
   context-manager protocol. LibreOffice output is sanitized like attached
-  PDFs. PDFs with only an owner password pass through decrypted. Caps not in
+  PDFs. soffice is started through `confine.py`, which gives up every file
+  but the conversion’s own folder and the system’s (Landlock) and then execs
+  it. It runs as a script, not in `preexec_fn`, since the parent is
+  multi-threaded, and never runs the command if it cannot confine it.
+  `Converter._confine` is false where the kernel has no Landlock. PDFs with
+  only an owner password pass through decrypted. Caps not in
   the contract: 5 MiB for text/HTML, 200 image frames, 100 listed zip
   entries, 4 concurrent soffice instances.
+* **`spreadsheet.prepare(content, name) -> Prepared | None`** rewrites an
+  .xlsx so that everything in it prints, as a SAX stream over the parts it
+  changes. Prefixes, drawings and unknown parts are kept as they are. .xls,
+  .xlsb and .ods are first saved as .xlsx by LibreOffice. Rows and columns are
+  shown and named only when they hold something. Every cell style gets a copy
+  that wraps and one that shrinks numbers to fit. A formula is dropped when a
+  result is saved with it. Widths are estimates on the wide side, since a wrap
+  that was not needed changes nothing. The result is saved as .ods and
+  `fit_rows` takes the saved heights out, so LibreOffice fits each row to its
+  text. `review(pdf, cells, notes)` then looks for the text of every cell in the
+  text of the pages, ignoring white space, and returns what goes on the added
+  page: cells not found in full, white text on no fill, and hidden rows and
+  columns too many to name in the header. None from `prepare`, or an error in
+  `review`, adds the page that says the workbook was not checked.
+* **`worddoc.prepare(content) -> Document | None`** reads a .docx: comments
+  with the words they are about, hidden text and white text (direct or from a
+  style), and tracked changes. `Document.content` is the file with the
+  `FROZEN` fields replaced by their saved results, and without a request to
+  hide tracked changes, or empty when nothing had to change. `recalculated`
+  makes `supplement` warn that a date or file name on the pages may come from
+  the conversion. None from `prepare` adds the page that says the document was
+  not checked.
+* **`presentation.read(content) -> list[Slide] | None`** reads a .pptx: each
+  slide’s number, whether it is hidden, its notes and its comments (both kinds
+  of comment part, replies included). The converter prints hidden slides
+  through `PDF_FILTER`, so slide and page numbers agree.
+  `supplement(slides, pages)` is the text of the added page, which also says
+  when the number of pages differs from the number of slides. None from `read`
+  adds the page that says the deck was not checked. `freeze(content)` runs
+  before LibreOffice and turns each `datetime` field with saved text, on a
+  slide, layout, master or diagram, into an ordinary run. `Slide.dated` marks
+  the slides that still show one, and `ppt_has_dates(content)` looks for date
+  records and footer settings in a .ppt, both for a warning in `supplement`.
+* **`pdfclean.clean(writer, crop_images=False)`** runs at the end of
+  `sanitize_pdf`. It reads each content stream with its own tokenizer and
+  changes only the bytes it has to, so pages render as before. `BDC` and `DP`
+  lose their property lists, each page and form gets a resource dictionary of
+  its own with only the names it uses, and image and form dictionaries keep an
+  allowlist of keys. `crop_images` (LibreOffice output only) follows the clip
+  as an upright box around each path, never smaller than what shows, takes the
+  union over every use of an image, and paints the rest white without changing
+  the image’s size. Anything it cannot follow is left as it was and counted in
+  `unchecked` or `uncropped`. `convert._flaws` puts those in words, in
+  `ConvertedAttachment.flaws`, with text left outside a page. After planning,
+  `report.describe_flaws` adds the page numbers and `_uncleaned.html` prints
+  them on START HERE and the survey. Never on a page of a volume.
+* **`savedvalues.freeze(content, ext)`** replaces the formulas of an .xls,
+  .xlsb or .ods with their saved results before LibreOffice opens the file.
+  An .xls stream keeps its length: the rest of each formula’s record goes to a
+  record number nothing uses. When every formula’s saved result is 0 the
+  program that wrote the file never worked them out, and nothing changes.
+  Files it cannot read come back unchanged. `spreadsheet.prepare(rewritten=True)`
+  then finds the volatile formulas left and sets `recalculated`, which prints
+  a warning on the added page.
 * **`Organized` and `MessageBundle`** carry `copies`, the number of times the
   archive held the message, because a Microsoft Purview export holds the same
   message once per mailbox searched into one flat folder, so a folder list alone cannot
@@ -518,7 +632,8 @@ are the deliberate departures, recorded so the contract stays honest.
   whose notice says why (`RunStats.offpage_fallbacks`). Any other rendered
   page with any (attachments, report pages) is logged and counted in
   `RunStats.offpage_text`, which should be 0. Pass-through PDFs and
-  LibreOffice output are not checked.
+  LibreOffice output are not checked (workbooks are, by
+  `spreadsheet.review`, for text missing from the page).
 * **Times**: `cli.parse_tree` converts every aware date to the container’s
   local zone (`TZ`), and every date format shows the zone name. `calendar`
   converts the same way and its body carries only what the header cannot
@@ -565,18 +680,21 @@ are the deliberate departures, recorded so the contract stays honest.
   whose `decision` column is filled in. Columns are found by name, any case:
   `decision`, `filename`, `sha256`, `note`. Decisions are `latest`, `omit`
   and `produce`; anything else, a decision on a row with neither filename nor
-  sha256, or an `omit` row without a note, raises `ValueError` naming the
+  sha256, an `omit` row without a note, or a sha256 that is not 64 hex digits, raises `ValueError` naming the
   file and line. `cli.main` loads the
   file once before anything else runs, so a typo costs seconds, not a run.
 * `apply(entries, rules) -> Outcome`, on the organized messages after zip
   expansion and before conversion. A `latest` row covers the attachments
-  whose name matches its `filename` (exact, any case; a pattern with `*`,
-  `?` or `[`; the part after the last `/` counts, for files from a zip), or,
+  whose name matches its `filename` (exact, any case; a pattern with `*`
+  or `?`, brackets being literal; the part after the last `/` counts, for files from a zip), or,
   with only a `sha256`, the attachments sharing that attachment’s name. Of
   the distinct copies it covers, the one whose latest carrying message is
   most recent (message date, then position) is kept; every other copy is
-  withheld unless a `produce` row names its sha256. Rules apply in file
-  order and an earlier rule’s decision stands. `Outcome` holds sha256 →
+  withheld unless a `produce` row names its sha256. `omit` rules apply
+  first, then `latest` rules in file order, and what an earlier `latest` rule
+  kept or withheld stands. A copy inside a withheld zip or attached email is
+  not shown there, so `apply` repeats without those slots until every copy a
+  note points to is shown. `Outcome` holds sha256 →
   `Withheld` (rule, report name, copies, kept sha256, the message showing
   the kept copy in full, its date and subject) and per-rule match counts and
   kept copies. `Withheld.reason(withheld_by)` says the copy was “withheld at
@@ -606,19 +724,33 @@ are the deliberate departures, recorded so the contract stays honest.
   `attachments_withheld`. The manifest’s `decisions` block has the file’s
   sha256 and, per rule, its line, decision, filename, sha256, note,
   attachments matched, and sha256s kept and withheld.
+* `cli._apply_decisions` runs before any page is rendered. An `omit` or
+  `latest` rule in `Outcome.unmatched` raises `decisions.Unmatched` in a
+  production run (exit 2) unless `Options.allow_unmatched_decisions`.
+  Otherwise `describe_unmatched` gives `RunStats.decisions_unmatched`, which
+  `_unmatched.html` prints on START HERE (both kinds) and the survey. `load` also returns rows with a note and no
+  decision (`Rule.decision == ""`). `check_notes` refuses them for a
+  production run, from `cli.main` before extraction. Other runs report them as
+  `RunStats.decisions_undecided`. An
+  unmatched `produce` row never stops a run: it can only withhold too much.
 * `survey.build_csv(budget, rules, outcome)` adds `decision`, `note` and
-  `outcome` columns: a sha256 rule’s decision stays on its row, filename and
-  pattern rules are appended as rows of their own, and `outcome` says
+  `outcome` columns: a sha256 rule’s decision stays on its row, the others
+  (a filename, a pattern, a sha256 not in the archive) are appended as rows of
+  their own (`carried_rows`), and `outcome` says
   “produced: the latest of N copies” or “withheld: an earlier copy; the
   latest of N is attached to message M” (each `Withheld` or `Omitted`
   gives its own through `outcome()`). Fed back unchanged, it yields the
   same rules.
+* Withholding a zip or an attached email covers the files that follow it as
+  `<name>/<file>`. They have sha256s no rule named, and the same bytes may be
+  produced elsewhere, so `Outcome.slots` says which (message, attachment)
+  slots are withheld and `Outcome.withheld` gains only the bytes produced
+  nowhere. A `produce` row for a file’s own sha256 exempts it.
 * `omit` (added with `--triage`): the attachments a row covers are not
   produced. A row with a `sha256` covers exactly those bytes, so the row for
   one `Budget.xlsx` never omits another file of the same name; only a row
   with no `sha256` matches by `filename` or pattern. A `produce` row with a
-  `sha256` exempts those bytes, and an earlier rule’s decision stands, as
-  for `latest`. `Omitted(rule)` has the same `reason()`, `summary()` and
+  `sha256` exempts those bytes, as for `latest`. `Omitted(rule)` has the same `reason()`, `summary()` and
   `outcome()` as `Withheld`: the reason is the reviewers’ note as written (a full
   stop added when it has none), the summary `Not included: {note}`. The
   note is required because it is the only explanation the pages give:

@@ -105,14 +105,27 @@ def _calendar_key(model: MessageModel) -> str:
     return "calendar|" + hashlib.sha256(repr(shown).encode("utf-8", "surrogatepass")).hexdigest()
 
 
+def _attachments_key(model: MessageModel) -> str:
+    """The attachments, by name and content, in any order; "" for none."""
+    if not model.attachments:
+        return ""
+    files = sorted((a.filename, a.sha256) for a in model.attachments)
+    return "|" + hashlib.sha256(repr(files).encode("utf-8", "surrogatepass")).hexdigest()
+
+
 def dedup_key(model: MessageModel) -> str:
-    """Message-ID plus the loose body fingerprint; content hash without an ID.
-    Calendar items have a key of their own."""
+    """Message-ID plus the loose body fingerprint, or the content hash without
+    an ID, plus the attachments: only one copy is shown, so a copy that alone
+    carries a file is not a duplicate. Calendar items have a key of their own."""
     if model.kind == "calendar":
         return _calendar_key(model)
     if model.message_id:
-        return f"{model.message_id}|{body_fingerprint(model.body_html)}"
-    return model.content_hash or _source_key(model)
+        key = f"{model.message_id}|{body_fingerprint(model.body_html)}"
+    else:
+        key = model.content_hash or _source_key(model)
+    if model.item_type:  # two tasks can differ in nothing but the due date
+        key += "|" + hashlib.sha256(repr((model.item_type, model.details)).encode("utf-8", "surrogatepass")).hexdigest()
+    return key + _attachments_key(model)
 
 
 def normalize_subject(subject: str) -> str:
@@ -156,13 +169,14 @@ class _UnionFind:
 
 
 def deduplicate(models: list[MessageModel], enabled: bool = True) -> list[Organized]:
-    """Collapse duplicates by Message-ID and body fingerprint (content hash
-    fallback when there is no ID), and calendar items by everything shown.
+    """Collapse duplicates by Message-ID, body fingerprint and attachments
+    (content hash and attachments when there is no ID), and calendar items by
+    everything shown.
 
     Keeps the first copy in sorted-source order and records every folder the
     message was found in. Bcc recipients, which only the sender's copy
     knows, are carried onto the kept copy. Two messages that share a
-    Message-ID but carry different bodies are both kept, with a warning
+    Message-ID but carry different bodies or attachments are both kept, with a warning
     naming them.
     """
     ordered = sorted(models, key=_source_key)
@@ -183,7 +197,7 @@ def deduplicate(models: list[MessageModel], enabled: bool = True) -> list[Organi
                 first = by_id.setdefault(model.message_id, entry)
                 if first is not entry:
                     log.warning(
-                        "Message-ID <%s> is shared by %s and %s but their bodies differ; keeping both",
+                        "Message-ID <%s> is shared by %s and %s but their bodies or attachments differ; keeping both",
                         model.message_id, first.model.source, model.source,
                     )
         else:
@@ -232,9 +246,10 @@ def _thread_groups(entries: list[Organized]) -> list[list[int]]:
         addr_owner: dict[str, int] = {}
         for i in members:
             for p in entries[i].model.participants:
-                if not p.address:
+                key = p.address or p.name.casefold()  # Outlook often records names alone
+                if not key:
                     continue
-                owner = addr_owner.setdefault(p.address, i)
+                owner = addr_owner.setdefault(key, i)
                 if owner != i:
                     uf.union(owner, i)
 

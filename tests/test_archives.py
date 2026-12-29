@@ -1,6 +1,8 @@
 import io
 import zipfile
 
+import pytest
+
 from pst2pdf import archives
 from pst2pdf.model import Attachment
 
@@ -90,3 +92,32 @@ def test_unnamed_zip_by_content_type_only():
     data = _zip([("a.txt", b"a")])
     assert archives.looks_like_zip(Attachment("attachment", data, "application/zip")) is True
     assert archives.looks_like_zip(Attachment("attachment", data, "application/octet-stream")) is False
+
+
+def _damage(data: bytes, name: bytes) -> bytes:
+    """Overwrite the compressed bytes of *name*, as a bad download does."""
+    out = bytearray(data)
+    start = out.find(name) + len(name)
+    out[start : start + 40] = b"\xff" * 40
+    return bytes(out)
+
+
+@pytest.mark.parametrize("method", [zipfile.ZIP_DEFLATED, zipfile.ZIP_BZIP2, zipfile.ZIP_LZMA])
+def test_a_damaged_file_does_not_cost_the_others(method):
+    text = "".join(f"line {i * 7919}\n" for i in range(200))
+    data = _damage(_zip([("good.txt", "fine"), ("bad.txt", text)], compress_type=method), b"bad.txt")
+    exp = archives.expand(Attachment("x.zip", data, "application/zip"), 10**6)
+    assert [e.filename for e in exp.entries] == ["x.zip/good.txt"]
+    assert exp.skipped == ["bad.txt: damaged, could not be read"]
+
+
+def test_no_damage_raises():
+    """Any byte can be wrong, and none may end the run."""
+    data = _zip([("a.txt", "alpha " * 40), ("b.txt", "beta " * 40)])
+    for at in range(len(data)):
+        for value in (0x00, 0xFF):
+            broken = bytearray(data)
+            broken[at] = value
+            archives.expand(Attachment("x.zip", bytes(broken), "application/zip"), 10**6)
+    for end in range(len(data)):
+        archives.expand(Attachment("x.zip", data[:end], "application/zip"), 10**6)

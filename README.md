@@ -40,7 +40,13 @@ converts them. So pst2pdf produces a few large volumes instead:
   page: link targets, bookmark titles, metadata, image alt text, embedded
   files, and text laid out past the edge of the page, which is cut from view
   but stays in the text layer. Redaction only reaches what the reviewer can
-  see, so the converter creates none of these.
+  see, so the converter creates none of these, and it takes them out of
+  attached PDFs along with replacement text, layer names, pictures a page
+  lists but never draws, and photo metadata. The parts of a picture that were
+  cropped off in a Word, Excel or PowerPoint file are painted over. Some
+  content of an attached PDF stays in it unseen: text outside a cropped page,
+  text in the page’s own color, and the text layer of a scan. That is why the
+  last step in Acrobat is always Sanitize.
 * **Citable pages.** Productions are normally Bates-numbered, so every page
   has an ID for redaction logs and completeness questions. `--no-bates` turns
   that off for a small production, where a high page number invites the
@@ -173,6 +179,8 @@ Content:
     --no-expand-zips          Leave zip attachments unexpanded (their contents are listed)
     --decisions FILE          The reviewers' decisions: a --triage run's attachment index
                               or a --survey run's CSV, with the decision column filled in
+    --allow-unmatched-decisions  Go on when an "omit" or "latest" row matches no attachment
+                              (default: stop before writing any volume)
     --withheld-by NAME        Who the notes say withheld the earlier copies of a report
                               (default: "withheld at the reviewer's direction")
 
@@ -317,9 +325,10 @@ output/
 ├── Volume 02 of 04.pdf
 ├── ...
 ├── Attachments 01 of 02.pdf       only with --appendix-over: long attachments, each behind a header page
+├── Message list - DO NOT RELEASE.csv   one row per message: people, folders, Message-ID, page range (keep back)
 ├── Redaction word list.txt        every sender and recipient name and address (keep back)
 ├── Pre-marked terms - DO NOT RELEASE.txt   per-term hit counts, only with --terms or --patterns (keep back)
-├── manifest.json                  counts, per-volume SHA-256, page ranges, options used (keep back)
+├── manifest.json                  the archive’s SHA-256, the build, counts, per-volume SHA-256, page ranges, options used (keep back)
 └── Original attachments - DO NOT RELEASE/  only with --keep-natives: unredacted, never zipped
 ```
 
@@ -347,14 +356,76 @@ output/
   files are converted with LibreOffice. Images, text, and HTML go through the
   same renderer as messages. Tab- and comma-separated exports are laid out as
   tables. PDFs are re-saved with scripts, form fields, annotations, and
-  embedded files removed. Forwarded messages and calendar items are rendered
-  like messages. A calendar item shows its organizer and attendees, on its
+  embedded files removed, after what they show is drawn onto the page (see
+  “Attached PDFs keep what people added to them” below). Forwarded messages and calendar items are rendered
+  like messages. An email attached to an email follows it as an attachment
+  named after its subject, and the files attached to that inner email follow
+  in turn. A calendar item shows its organizer and attendees, on its
   page and in the index, where a personal appointment has only an organizer.
   Copies of a calendar item from several mailboxes are shown once when
   everything on the page is the same. If anything differs, such as the
   attendee list, each version stays.
   A zip attachment gets one page listing its contents, and the
   files inside it follow as attachments of their own.
+* **The message list** is a spreadsheet with a row for every message: its
+  full sender, recipient and folder lists, its Message-ID, the volume and
+  pages it is on, and what became of each attachment, with the reviewers’
+  reason for any that was left out. Lawyers can start a log of withheld
+  messages from a copy of it. It counts what was found in the archive, not
+  what reached the volumes, so a message that could not be read or shown has a
+  row whose status begins `NOT IN THE VOLUMES`, and so does each contact. A
+  production run
+  writes it; `--triage` and `--survey` do not. With `--no-bates` it gives the
+  volume and the page of that PDF, but no page numbers.
+* **Tasks, sticky notes, journal entries, posts, Teams messages** and other
+  items that are not ordinary email get pages like a message. The page says
+  what the item is and, for a task, shows its status, dates and owner. The
+  extraction tool, readpst, skips these without saying so, along with mail in
+  folders outside the mailbox’s own folder tree. So every run compares what
+  was extracted with the archive’s own index, item by item, and recovers what
+  is missing. Whatever cannot be recovered is in the message list and counted
+  on START HERE. If the comparison is not possible (an Outlook .ost file can
+  use a format it cannot read), START HERE says so. For a type of item that
+  libpff does not know, Teams messages included, the text is recovered but
+  attachments are only counted. The hidden settings Outlook stores in a
+  mailbox are not items and are left out.
+* **The archive’s SHA-256**, with its file name and size, is on START HERE,
+  in the manifest and at the end of the run’s messages. It is a fingerprint of
+  the exact file: run `shasum -a 256 export.pst` on any copy, and the same
+  result means the same file. The run stops if the archive changes while it is
+  being read. The file name can be a person’s name, so no volume shows it.
+* **The build that made the output** is on START HERE, on the survey, in the
+  manifest and at the end of the run’s messages: the version, the git commit,
+  whether the code had changes that were not committed, a SHA-256 of the code
+  itself and the ID of the Docker image. The manifest also lists the version
+  of each program and library used, LibreOffice included, because a rebuilt
+  image can hold newer ones that lay out a page differently. The commit is
+  missing when the folder is a download and not a git checkout, and the commit
+  and image ID are both missing when Docker is run without the wrapper.
+* **Attached PDFs keep what people added to them.** Stamps, typed text,
+  highlights, drawings and filled-in form fields are drawn onto the page. A
+  page added at the end lists what the page cannot show: the text of notes and
+  comments, with who wrote them and when, hidden notes, redaction boxes that
+  were never applied, and the names of files attached to the PDF. Those files
+  are not included, so ask for the original if one matters.
+* **A damaged zip file never stops the run.** The files that can be read are
+  converted, and the rest are named on the zip’s own page, in the exceptions
+  table and in the message list, as password-protected ones are.
+* **Running out of memory or disk space is reported as that,** not as a bad
+  file. What failed is tried again by itself once everything else is done. If
+  it still does not fit, the volumes are written with a note in its place,
+  START HERE says in bold that the run is not complete and names the item, and
+  the run ends with an error, so `--zip` makes no zip. Do not release that
+  output. Free some disk space or give Docker more memory in its settings, and
+  run again. `--jobs 1` needs less memory and takes longer.
+* **What could not be cleaned is named.** Sometimes the cropped-off part of a
+  picture cannot be painted over, a drawing cannot be checked, or text runs
+  past the edge of an attachment’s page. START HERE, the survey, the manifest
+  and the run’s messages then list the attachment, its pages and what may
+  still be in them. No volume mentions it, because that would tell the
+  recipient where to look. Check those pages before you release them.
+* **Attachments without a name** are kept and called “Unnamed attachment”,
+  with an extension that fits what they hold. They used to be left out.
 * **Attachments without pages of their own** get a one-page note in their
   place. Anything that cannot be converted gets a placeholder saying why and
   a line in the exceptions table behind the index in Volume 01, so its file
@@ -369,15 +440,53 @@ output/
   anywhere, while names and ordinary words break only at spaces. Every page
   pst2pdf lays out is then checked, and a message that still would not fit is
   shown as plain text with a notice saying why. START HERE says how many.
-  PDF attachments and Office documents keep their own layout and are not
-  checked.
-* **Duplicates.** A message found in more than one folder appears once. An
+  PDF attachments and Office documents other than spreadsheets keep their own
+  layout and are not checked.
+* **Spreadsheets show everything their cells hold.** Printed as it was saved, a
+  spreadsheet leaves out hidden sheets, rows and columns, filtered rows, cell
+  notes and anything outside the print area, cuts long text off at the next
+  cell, and prints a number wider than its column as `###`. Here all of it
+  prints. Columns are widened and text is wrapped where it would be cut off,
+  and the top of the page names what was hidden, as in
+  `Hidden in the original file: rows 5–9`. A formula shows the result saved in the file,
+  which is what the sender last saw, in .xls, .xlsb and .ods files too. If a
+  formula such as `TODAY()` has no saved result that can be read, the added
+  page warns that its date comes from the conversion. A date or time code in a
+  page header or footer has no saved result at all, so the page says
+  `[print date]` or `[print time]` there. The finished pages are then compared with
+  the cells. Text that still does not show, such as white text or a cell too
+  tall for a page, is listed on a page added at the end. If a spreadsheet
+  cannot be checked, the added page says so. A large hidden sheet can add many
+  pages: `--survey` gives the count beforehand.
+* **Word documents keep their dates and show their comments.** An automatic
+  date in a letter would print as the day of the conversion. In a .docx, dates
+  and file names print as they were last saved. A page added at the end lists
+  the comments, any hidden or white text, and each tracked change, with who
+  made it and when. The older .doc, .rtf and .odt formats get the same page,
+  but an automatic date in them still prints as the day of the conversion, and
+  the added page warns of it. If a document cannot be checked, the added page
+  says so.
+* **Presentations include what a slide show hides.** Hidden slides print in
+  their place, and a page added at the end says which they are. The same page
+  holds the speaker notes and comments, slide by slide, with the name of each
+  comment’s author. Notes are printed as text only, and the page says when
+  they also hold a picture. An automatic date prints as it was last saved in
+  a .pptx file. In the older .ppt format and in .odp it shows the day of the
+  conversion, and the added page warns of it. If a presentation cannot be checked, the added
+  page says so.
+* **Deleted mail.** Messages in the archive’s Deleted Items folder, and in
+  folders under it, are included like any others. The index names the folder
+  each message came from.
+* **Duplicates.** A message found in more than one folder appears once, when
+  every copy carries the same attachments. If a copy has a file another lacks,
+  or a different version of it, each version stays. An
   attachment identical to an earlier one is replaced by a one-page note
   pointing to the first copy’s pages.
 * **Bookmarks and metadata carry no content.** Bookmarks are message numbers
   and dates only. Links in bodies are rendered as visible text, never as link
-  annotations. Image alt text is dropped. Nothing is embedded. The only copy
-  of any name is on a visible page, where redaction reaches it.
+  annotations. Image alt text is dropped. Nothing is embedded. What an
+  attached PDF can still hold out of sight is listed under “No hidden
+  channels” above.
 * **Pre-marked redactions** (optional). With `--terms`, every occurrence of
   each listed name or phrase is marked for redaction in the volumes as a
   proposal only: the marks appear in Acrobat’s Redact tool as marked but not
@@ -462,7 +571,8 @@ survey takes the same command line as the full run.
 `--decisions FILE` takes the survey’s `Attachment survey.csv`, or a triage
 run’s attachment index (below), with its `decision` column filled in in
 Excel. A row added by hand may give only a `filename`, which matches any case
-and may be a pattern with `*` for a report whose name changes daily.
+and may be a pattern with `*` for a report whose name changes daily. Square
+brackets are ordinary characters, so `Budget [final].xlsx` matches that name.
 
 * **Blank or `produce`**: the attachment is produced. A `produce` row with a
   SHA-256 also exempts those exact bytes from the rules below.
@@ -479,9 +589,36 @@ and may be a pattern with `*` for a report whose name changes daily.
   its own, since whether an attachment is out of scope or not public is the
   reviewers’ call.
 
-A decision the tool does not know, or an `omit` without a note, stops the run
-before it starts, naming the line. A row that matches nothing is warned
-about. The manifest records every rule and what it matched.
+Leaving out a zip or an attached email, with either decision, leaves out the
+files inside it, each with the same note. To produce one of them anyway, give
+it a `produce` row with its SHA-256. The same file attached to another message
+on its own is not affected.
+
+A decision the tool does not know, an `omit` without a note, or a SHA-256 that
+is cut short stops the run before it starts, naming the line.
+
+A row with a note but no decision (“privileged”, and nothing else) stops a
+production run before it starts too, since the attachment would otherwise be
+produced. Type a decision, `produce` included, or clear the note. A survey or
+triage run lists these rows and carries them over to its CSV.
+
+The order of the rows does not matter between `omit` and `latest`: what is
+left out is settled first, and `latest` then keeps the most recent copy that
+is still shown. Where two `latest` rows cover the same attachment, the first
+one decides.
+
+An `omit` or `latest` row that matches no attachment stops a production run
+after the archive is read and before any volume is written. Usually the name
+has a typo, and the file it was meant for would otherwise be released in full.
+The message gives each row and, where there is one, the closest name. When one
+decisions file covers several archives and some rows belong to another one,
+add `--allow-unmatched-decisions`: the run goes on, and START HERE and the end
+of the run’s messages list the rows that matched nothing. A survey or triage
+run never stops for this. It lists the rows in the same places, and its CSV
+keeps them with the outcome “matched no attachment”, so a survey run with
+`--decisions` is a way to check a decisions file. A row that matches the wrong
+file cannot be detected: the message list shows what became of every
+attachment. The manifest records every rule and what it matched.
 
 ## Deciding which attachments to produce (`--triage`)
 

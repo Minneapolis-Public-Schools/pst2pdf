@@ -5,7 +5,7 @@
   request_id, prepared, budget (model.PageBudget), top (survey._top_context),
   by_type, what_if, messages_found, duplicates_removed, render_failures,
   attachment_exceptions, dedup_attachments, convert_attachments, settings,
-  csv_name, search (None or searchreport.context()). It names attachments, so it is kept back like START HERE.
+  csv_name, source (for _source.html), build and build_summary (for _build.html), search (None or searchreport.context()). It names attachments, so it is kept back like START HERE.
 -#}
 {% extends "_base.html" %}
 {% block page_margin_boxes %}
@@ -76,7 +76,7 @@
   {%- if attachment_exceptions or render_failures %}
   <p class="note">
     {%- if attachment_exceptions %}{{ attachment_exceptions | thousands }} attachment{{ " could" if attachment_exceptions == 1 else "s could" }}
-    not be converted. Each would appear as a one-page note giving the reason and would be listed behind the index.{% endif %}
+    not be converted, or not completely. Each would appear as a one-page note giving the reason and would be listed behind the index.{% endif %}
     {%- if render_failures %} {{ render_failures | thousands }} message{{ " could" if render_failures == 1 else "s could" }} only be shown as a header.{% endif %}</p>
   {%- endif %}
 
@@ -144,7 +144,13 @@
 
   {%- include "_search.html" %}
 
+  {%- include "_shortage.html" %}
+  {%- include "_uncleaned.html" %}
+  {%- include "_unchecked.html" %}
+  {%- include "_unmatched.html" %}
   <h2>How this was counted</h2>
+  {%- include "_source.html" %}
+  {%- include "_build.html" %}
   <p>Every message was laid out and every attachment converted just as a full run would do it, and the pages were
     counted. The index at the front of Volume 01 was laid out too. Notes that stand in for an attachment are
     counted as one page each, which is what they are. A full run with the same settings should come within a few

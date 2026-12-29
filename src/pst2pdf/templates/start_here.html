@@ -2,7 +2,7 @@
   00 START HERE.pdf: what is in the folder, this run's counts, and the Acrobat
   steps. Context: request_id, prepared, bates (are pages numbered?), counts,
   volumes, first_volume,
-  wordlist_name, manifest_name, premark_detail_name, natives_dir, keep_natives,
+  wordlist_name, message_list_name, source (for _source.html), build and build_summary (for _build.html), manifest_name, premark_detail_name, natives_dir, keep_natives,
   convert_attachments, exceptions_listed, order, dedup_messages,
   dedup_attachments, coverage (None or report.summarize_coverage() dict),
   appendix_volumes (rows, empty unless --appendix-over), appendix_over,
@@ -59,6 +59,11 @@
     {%- endif %}
     <li><strong>{{ wordlist_name }}</strong>: the names and email addresses of everyone who sent, received, or was copied
       on a message, ready to import into Acrobat&rsquo;s redaction search. Keep this file back.</li>
+    <li><strong>{{ message_list_name }}</strong>: one row for every message and other item, to open in Excel: who sent and received it,
+      its folders{% if bates %}, its page numbers{% endif %}, and what became of each attachment.
+      {%- if counts.messages_missing %} <strong>{{ counts.messages_missing | thousands }} item{{ " is" if counts.messages_missing == 1 else "s are" }}
+      not in the volumes because {{ "it" if counts.messages_missing == 1 else "they" }} could not be read or shown.</strong>
+      The status column says which.{% endif %} Keep this file back.</li>
     {%- if coverage %}
     <li><strong>{{ premark_detail_name }}</strong>: the names and terms that were marked for redaction in advance,
       with a count for each. Keep this file back.</li>
@@ -70,22 +75,29 @@
   </ul>
   <div class="keep">
     <p><strong>What you may release:</strong> only the redacted, sanitized copies of the volumes. Never release
-      the word list, the manifest{% if coverage %}, the file marked DO NOT RELEASE{% endif %}{% if keep_natives %},
+      the word list, the message list, the manifest{% if coverage %}, the pre-marked terms{% endif %}{% if keep_natives %},
       the folder of original attachments{% endif %}, or an unsanitized volume.</p>
   </div>
 
   {%- include "_search.html" %}
 
   <h2>What this run found</h2>
+  {%- include "_source.html" %}
+  {%- include "_build.html" %}
   <p class="found">Messages: {{ counts.messages | thousands }} in the volumes
     {%- if counts.calendar_items %}, of which {{ counts.calendar_items | thousands }} {{ "is a calendar item" if counts.calendar_items == 1 else "are calendar items" }}{% endif %}.
+    {%- include "_other_items.html" %}
     {%- if counts.messages_found and counts.messages_found != counts.messages %}
     The archive held {{ counts.messages_found | thousands }}. {{ counts.duplicates_removed | thousands }}
     {{ "was an extra copy" if counts.duplicates_removed == 1 else "were extra copies" }} of the same message or calendar item
     (exported from more than one mailbox or folder) and {{ "is" if counts.duplicates_removed == 1 else "are" }} shown once.
     {%- endif %}
-    {%- if counts.skipped_non_mail %} {{ counts.skipped_non_mail | thousands }} item{{ " was" if counts.skipped_non_mail == 1 else "s were" }}
-    not {{ "a message" if counts.skipped_non_mail == 1 else "messages" }} (contacts or similar) and {{ "is" if counts.skipped_non_mail == 1 else "are" }} not included.{% endif %}</p>
+    {%- if counts.skipped_non_mail %} {{ counts.skipped_non_mail | thousands }} contact{{ " is" if counts.skipped_non_mail == 1 else "s are" }}
+    not in the volumes. The message list names {{ "it" if counts.skipped_non_mail == 1 else "them" }}.{% endif %}</p>
+  {%- include "_shortage.html" %}
+  {%- include "_uncleaned.html" %}
+  {%- include "_unchecked.html" %}
+  {%- include "_unmatched.html" %}
   <p class="found">Attachments: {{ counts.attachments | thousands }}.
     {%- if not convert_attachments and counts.attachments %} Attachments were not converted to pages for this run. Each is
     represented by a single page that names the file.
@@ -95,6 +107,8 @@
       {%- if counts.appendix_items and counts.appendix_items != counts.attachments_appendix %} as {{ counts.appendix_items | thousands }} item{{ "" if counts.appendix_items == 1 else "s" }}, because identical copies appear there once{% endif %}.{% endif %}
       {%- if counts.attachments_containers %} {{ counts.attachments_containers | thousands }} {{ "was a zip archive whose files are" if counts.attachments_containers == 1 else "were zip archives whose files are" }}
       counted here as attachments of their own.{% endif %}
+      {%- if counts.attachments_containers_partial %} <strong>{{ counts.attachments_containers_partial | thousands }} of those zip archives held files that could
+      not be shown.</strong> The list behind the index names them.{% endif %}
       {%- if counts.attachments_crossref %} {{ counts.attachments_crossref | thousands }} {{ "was" if counts.attachments_crossref == 1 else "were" }} identical to an earlier
       one and {{ "is" if counts.attachments_crossref == 1 else "are" }} replaced by a note pointing to it.{% endif %}
       {%- if counts.attachments_exceptions %} {{ counts.attachments_exceptions | thousands }} could not be converted and {{ "is" if counts.attachments_exceptions == 1 else "are" }}

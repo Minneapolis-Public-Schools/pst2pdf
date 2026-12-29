@@ -46,7 +46,7 @@ docker run --rm --network none -v "$(pwd)":/data pst2pdf /data/archive.pst /data
 
 `--network none` is correct for real runs, because rendering blocks all
 non-`data:` resource fetches, so it needs no network. Only drop the flag if running the test
-suite inside the container, since `pip install pytest` needs to reach the index.
+suite inside the container, since `pip install pytest openpyxl` needs to reach the index.
 
 Something that reaps orphans has to be PID 1. The image’s ENTRYPOINT is
 `tini -- pst2pdf` for that reason. LibreOffice probes for a signing backend
@@ -89,7 +89,9 @@ RELEASE.zip` and includes them.
 Inside the container, `cli.build_volumes` orchestrates these modules, each
 communicating only through the dataclasses in `model.py`:
 
-1. **extract.py** — `readpst -j 0 -e -8`. `-j 0` is load-bearing: it is
+1. **extract.py** — `readpst -D -j 0 -e -8`. `-D` is load-bearing: without
+   it readpst skips the “Deleted Items” folder and everything under it, exits
+   0 and says nothing. So is `-j 0`: it is
    readpst’s only serial mode. Any `-j N` with N ≥ 1, `-j 1` included, still
    forks a child per folder, and the children race on output numbering and
    silently drop messages.
@@ -105,13 +107,40 @@ communicating only through the dataclasses in `model.py`:
    is C code reading an untrusted file: a crash costs the names, never the
    run, and START HERE counts the items left without any. OST-style 4K-page
    files (format 36) are not supported and only log a warning.
+   readpst also skips every task, sticky note, post and item of a class it
+   does not know, and every folder outside the mailbox’s own tree.
+   **recover.py** compares its debug log (`-d`, read through a named pipe,
+   since it is 10 KB per item) with the message nodes in the archive’s index,
+   and writes what is missing as `item-<node ID>.eml`, read with libpff in a
+   process with a time limit. Never decide by message class what readpst did:
+   the log says. What cannot be written goes in `<tree>-items.json`, then the
+   message list. A log that disagrees with the files written, or an index
+   that cannot be read, sets `archive_checked` false and START HERE says so.
+   pypff gives an item of a class it does not know no body or attachment
+   methods, so its body is read from its properties and its attachments are
+   only counted. `X-Pst2pdf-Item` is believed only in files with that name.
 2. **parse.py / calendar.py** — `.eml` and `.ics` into `MessageModel`. Parse
    also applies the body hygiene: hrefs become visible text, alt/title
    attributes and script/style/iframe/form elements are removed, so nothing
    can reach the PDF outside page content. readpst writes no `Bcc:` header;
    the message’s PR_DISPLAY_BCC (display names only) arrives as
    `X-libpst-forensic-bcc`, which parse reads into `bcc_addrs` for the
-   header’s Bcc line, and dedup carries it onto the kept copy. It also
+   header’s Bcc line, and dedup carries it onto the kept copy. `To` and `Cc`
+   can be Outlook’s display list too (`Doe, Jane; Bob Smith`, no addresses),
+   which the email parser cuts to its first name: `_recipients` reads it. readpst writes an attachment’s name
+   as an invalid `filename*=` first, leaving `( ) , ' [ ] @` unencoded, and the
+   email parser stops there (“report (1).docx” became “report”, which nothing
+   could convert): `_filename` reads the full name readpst writes after it.
+   Never call `get_filename()` directly. An attachment with no name arrives as
+   `Content-Disposition: inline` and used to be taken for body text and
+   dropped: `_unnamed` names it by its content. An email
+   attached to an email arrives as an unnamed `message/rfc822` part, which
+   `walk()` descends into: the inner email used to vanish and its files were
+   listed as the outer message’s. `_own_parts` stops there, and
+   `_embedded_attachments` gives it as `<subject>.eml` followed by its files
+   as `<subject>.eml/<file>`. `_embedded_bytes` drops readpst’s `>From ` line,
+   which hides the headers, and numbers its random part boundaries, so the
+   sha256 is the same on every extraction. It also
    makes everything wrap to
    the page (nowrap, fixed and cell widths, negative margins and overflow
    go; runs of 30+ characters without a space get a span that may break
@@ -127,7 +156,9 @@ communicating only through the dataclasses in `model.py`:
    rewrites the bytes rather than hashing around `DTSTAMP`, so every
    sha256 in the index, survey and manifest is the sha256 of the native
    file, and two extractions of one archive give identical attachments.
-3. **organize.py** — dedup by Message-ID (content hash fallback; calendar
+3. **organize.py** — dedup by Message-ID and body (content hash fallback),
+   and in either case the same attachments, since only one copy is shown and a
+   file only another copy carries would be lost (calendar
    items by an exact match of everything their page shows, since readpst’s
    UID differs in every copy and mailboxes’ copies can disagree), threading
    by References/In-Reply-To, Outlook Thread-Index, and subject plus shared
@@ -157,8 +188,11 @@ communicating only through the dataclasses in `model.py`:
    together, unreadable and invisible to whole-word search. Those go to the
    text or HTML path instead. LibreOffice
    headless for Office formats (fresh profile per call, macros disabled,
-   timeout kill), Pillow for images, pypdf sanitizing pass-through for PDFs,
-   reportlab for plain text (`textpdf.py`: the old WeasyPrint `<pre>` page
+   timeout kill, and started through **confine.py** so it can open only its
+   own folder: an RTF `INCLUDEPICTURE` pulled another message’s page into an
+   attachment), Pillow for images, pypdf sanitizing pass-through for PDFs,
+   **spreadsheet.py** for workbooks before LibreOffice prints them (see
+   below), reportlab for plain text (`textpdf.py`: the old WeasyPrint `<pre>` page
    line for line, falling back to WeasyPrint when DejaVu Sans Mono lacks a
    glyph) and for tab- or comma-delimited exports as aligned tables (header
    repeated per page, empty columns noted and left out, words never split
@@ -169,10 +203,67 @@ communicating only through the dataclasses in `model.py`:
    (forkserver, since the converter is multi-threaded by then), not behind
    one lock: on 12 logs, 20 HTML files and 10 forwards it went from 81 s to
    under 2 s. `--jobs 1` lays out inline.
+   A workbook takes three LibreOffice runs at most: to .xlsx when it is .xls,
+   .xlsb or .ods, then `spreadsheet.prepare` edits the XML (hidden sheets,
+   rows and columns shown and named in the page header, print areas and
+   filters dropped, text that would be cut off wrapped, columns widened,
+   numbers shrunk rather than `###`, formulas replaced by their saved
+   results), then to .ods, then to PDF. The .ods step is load-bearing:
+   LibreOffice never fits rows to their text in an .xlsx, and in an .ods only
+   the first 200 rows unless `fit_rows` removes the saved heights. Before the
+   first run **savedvalues.py** replaces the formulas in .xls, .xlsb and .ods
+   with their saved results, since LibreOffice works TODAY() out again whenever
+   it opens a file. `&D` and `&T` in a header have no saved result and print as
+   `[print date]` and `[print time]`. openpyxl
+   did this before and dropped text boxes and saved results, so it is only
+   used by the tests. `spreadsheet.review` compares the pages with every cell
+   and lists what does not show on an added page. A workbook `prepare` cannot
+   read gets a page saying it was not checked.
+   Word documents (**worddoc.py**): tracked changes print, comments and hidden
+   text do not, and DATE and FILENAME fields are worked out again. In a .docx
+   the saved result takes the field’s place before LibreOffice sees it. The
+   rest goes on an added page. .doc, .odt and .rtf are saved as .docx for
+   reading only and print from the original, so their dates are recalculated
+   and the added page warns of it. Never freeze PAGE or NUMPAGES.
+   Decks (**presentation.py**): LibreOffice exports hidden slides only when
+   asked (`PDF_FILTER`) and never speaker notes or comments, so their text is
+   read from the .pptx (.ppt and .odp are first saved as one, for reading only)
+   and goes on an added page. Exporting LibreOffice’s own notes pages would
+   double every deck. LibreOffice works automatic dates out again too:
+   `freeze` puts the saved text in their place in a .pptx, and the added page
+   warns about .ppt and .odp. For a .ppt the file’s own records say whether it
+   has any (`ppt_has_dates`), since LibreOffice’s copy need not show them.
+   LibreOffice writes dates into a .ppt as plain text, so a test needs a file
+   patched to hold what PowerPoint writes.
+   Every PDF that comes out of LibreOffice or in as an attachment then goes
+   through **pdfclean.py**, which removes what a page carries and does not
+   show (replacement text, undrawn objects, unknown keys, photo metadata) and,
+   for LibreOffice output only, paints over the cropped-off parts of pictures.
+   What it could not clean goes in `ConvertedAttachment.flaws` and from there
+   to START HERE, never onto a page of a volume. The wrapper hides warnings, so
+   a `log.warning` alone tells nobody.
+   It must never change what shows: check a change to it by comparing renders.
+   A PDF’s annotations are drawn onto the page before they are removed, and
+   **pdfnotes.py** lists the rest (note text, hidden notes, unapplied redaction
+   boxes, names of attached files) on an added page. Highlights are drawn with
+   Multiply: an opaque one covered the words.
+   A worker killed for memory breaks its pool and fails every job in it, so
+   12 tiny files once became “could not be converted” with 2 huge ones.
+   **resources.py** recognizes a shortage of memory or disk space, and those
+   jobs run again alone at the end (`Converter.retry`, and `_render_messages`
+   for messages). What still fails is an error and START HERE says the run is
+   not complete. An `except Exception` around work that can run short must let
+   `resources.kind(exc)` errors through, `MemoryError` above all.
 6. **report.py + wordlist.py** — placeholders, cross-references, zip-contents
    sheets, the index, the exceptions table (front matter behind the index),
    START HERE, the DO NOT RELEASE pre-mark file, manifest.json, and the word
-   list. A converted attachment gets no sheet of its own; only an attachment
+   list. **messagelist.py** writes the message list from the organized
+   entries, not the bundles, so a message with no page has a row saying so.
+   START HERE and the manifest record the build (**build.py**): the wrapper
+   passes the commit and image ID in as environment variables, and the code’s
+   own hash and the package versions are read inside the container.
+   They also record the archive’s name, size and SHA-256 (`Options.source`). The name can be a person’s: never in a volume.
+   A converted attachment gets no sheet of its own; only an attachment
    with no pages of its own does. START HERE ends with “Largest attachments”:
    one sentence on how much of the total the top 10 fill, then a short table.
    START HERE is kept back, so filenames are fine there.
@@ -246,15 +337,22 @@ cross-reference, so each message says why for itself, and says the copy was
 `--withheld-by` name), a row in the
 exceptions table, and a count in START HERE and the manifest, whose
 `decisions` block records every rule, what it matched and what it kept.
-A bad row stops the run before extraction; a rule that matches nothing is
-warned about. A survey run with `--decisions` writes the CSV back with the
+A bad row stops the run before extraction. An `omit` or `latest` rule that
+matches nothing stops a production run before rendering, since the wrapper
+hides warnings and a typo would release the file;
+`--allow-unmatched-decisions` goes on and START HERE lists the rows, as a
+survey or triage run always does. A row with a note and no decision stops a
+production run at once. Brackets in a filename are literal. `omit` rows apply
+before `latest` rows whatever their order, and the copy `latest` keeps must be
+one that is shown, since the notes on the others point to it. A survey run with `--decisions` writes the CSV back with the
 decisions carried on their rows, hand-added pattern rows appended, and an
 `outcome` column. A few daily reports can fill nearly all of the appendix
 pages. `omit`: the attachments a row covers are not produced. The row must
 carry a note, which is all the one-page note in each slot and the exceptions
 row say (whether an attachment is out of scope or not public is the reviewers’ call),
 and a row with a `sha256` omits exactly those bytes, never other files that
-share the name.
+share the name. Withholding a zip or an attached email withholds the files
+inside it, in that message only (`Outcome.slots`).
 
 `--search-report PATH` puts the Purview search on START HERE (both kinds)
 and the survey, in `_search.html`, and in the manifest (`searchreport.py`).
@@ -334,6 +432,7 @@ output/
 ├── 00 START HERE.pdf
 ├── Volume 01 of 04.pdf        index pages, then the exceptions table, then messages with attachments
 ├── Attachments 01 of 02.pdf   only with --appendix-over: long attachments, each behind a header sheet
+├── Message list - DO NOT RELEASE.csv   every message found: people, folders, Message-ID, pages, attachments
 ├── Redaction word list.txt
 ├── Pre-marked terms - DO NOT RELEASE.txt   only with --terms; per-term counts never go anywhere else
 ├── manifest.json
@@ -368,7 +467,7 @@ was removed. It is an error that points at `--triage`.
 ```
 pst2pdf/
 ├── Dockerfile            # python:3.12-slim-bookworm + pst-utils + WeasyPrint libs + LibreOffice (nogui) + Noto Sans CJK + Noto Color Emoji
-├── pyproject.toml        # hatchling; jinja2, weasyprint, pypdf, pdfplumber, reportlab, Pillow, extract-msg, icalendar, libpff-python
+├── pyproject.toml        # hatchling; jinja2, weasyprint, pypdf, pdfplumber, reportlab, Pillow, extract-msg, olefile, compressed-rtf, icalendar, libpff-python, pypdfium2
 ├── pst2pdf.sh            # wrapper
 ├── PRIVACY.md            # what the tool does with data, and how that is enforced
 ├── SECURITY.md           # how to report a vulnerability, what counts
@@ -379,15 +478,26 @@ pst2pdf/
 │   ├── model.py          # shared dataclasses and Options
 │   ├── extract.py  parse.py  calendar.py  organize.py
 │   ├── calpeople.py      # organizers and attendees, which readpst leaves out of .ics files
+│   ├── recover.py        # items readpst skips: tasks, notes, posts, folders outside the mailbox tree
 │   ├── render.py  templates/
+│   ├── confine.py        # keeps LibreOffice to its own files (Landlock)
+│   ├── pdfnotes.py       # notes, stamps and attached files of a PDF someone sent
+│   ├── resources.py      # out of memory or disk space, told apart from a bad file
+│   ├── build.py          # which commit, image and package versions made the output
+│   ├── pdfclean.py       # hidden data and cropped-off picture parts, out of converted PDFs
+│   ├── messagelist.py    # the message list CSV
 │   ├── convert.py  report.py  wordlist.py  assemble.py  premark.py
 │   ├── survey.py         # page budget: START HERE’s largest attachments, --survey
 │   ├── decisions.py      # --decisions: the reviewers’ per-attachment decisions (latest, omit)
 │   ├── searchreport.py   # --search-report: the Purview query from the export’s Summary CSV
+│   ├── spreadsheet.py    # workbooks: shows hidden content, no cut-off text, checks the pages against the cells
+│   ├── savedvalues.py    # .xls, .xlsb and .ods formulas replaced by their saved results
+│   ├── worddoc.py        # Word documents: saved dates, comments, hidden text, who changed what
+│   ├── presentation.py   # slide decks: speaker notes, comments, hidden slides, saved dates
 │   ├── textpdf.py        # plain text and delimited tables straight to PDF (reportlab)
 │   ├── embeddedcmap.py   # pdfminer reads embedded-CMap fonts (for premark)
 │   └── natives.py        # original attachment files: --triage IDs, files and index; --keep-natives
-└── tests/                # pytest; conftest.py builds .eml/.ics fixtures in-process
+└── tests/                # pytest; conftest.py builds .eml/.ics fixtures in-process, pstfile.py whole .pst files, deckfile.py .pptx and wordfile.py .docx files
 ```
 
 PDF rendering refuses all non-`data:` resource fetches (a custom WeasyPrint
@@ -398,11 +508,13 @@ the container runs with `--network none`.
 
 * **OCR** for image-only attachments and scanned PDFs, so Search & Redact can
   find text inside them (tesseract/ocrmypdf are available in bookworm).
-* **Contacts** (`.vcf`) are still skipped and counted.
+* **Contacts** (`.vcf`) and contact lists get no page: they are counted and
+  named in the message list.
 * **RTF-bodied messages** that readpst cannot convert fall back to the plain
   text body. A proper RTF pass is a future enhancement.
-* **Nested attachments**: attachments of a forwarded message are listed on
-  its header but not converted (one level only).
+* **Nested attachments**: attachments of a message attached as a file (a
+  saved `.eml` or `.msg`) are listed on its header but not converted. Those of
+  an email embedded in another are.
 * **Memory**: every parsed message, attachment bytes included, is held in
   memory between parse and convert. Fine for archives of a few thousand
   messages. Streaming would be needed for very large exports.

@@ -111,7 +111,7 @@ def test_volumes_end_to_end(tmp_path, fake_render):
     assert stats["messages_with_images"] == 0
 
     names = sorted(p.name for p in out.iterdir())
-    assert names == ["00 START HERE.pdf", "Redaction word list.txt", "Volume 01 of 01.pdf", "manifest.json"]
+    assert names == ["00 START HERE.pdf", "Message list - DO NOT RELEASE.csv", "Redaction word list.txt", "Volume 01 of 01.pdf", "manifest.json"]
 
     reader = PdfReader(str(out / "Volume 01 of 01.pdf"))
     labels = reader.page_labels
@@ -330,6 +330,30 @@ def test_expanded_zip_is_a_container_not_an_exception(tmp_path, recorded_render)
     assert manifest["exceptions"] == []
 
 
+def test_attached_email_gets_its_own_pages_beside_an_expanded_zip(tmp_path, recorded_render):
+    # Its files are named "<email>.eml/<file>" like a zip's, and it must not
+    # be taken for a container, which has no pages of its own.
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("a.txt", "alpha")
+    inner = make_message(subject="Forwarded", html="<p>INNERBODY</p>", attachments=[("inner.txt", b"innerfile")])
+    outer = make_message(subject="Outer", attachments=[("records.zip", buf.getvalue())])
+    outer.add_attachment(inner)
+    inbox = tmp_path / "extract" / "Inbox"
+    inbox.mkdir(parents=True)
+    write_eml(outer, inbox / "1.eml")
+    out = tmp_path / "out"
+    stats = cli.build_volumes(tmp_path / "extract", out, _options(convert_attachments=True), tmp_path / "work")
+
+    assert stats["errors"] == 0
+    assert stats["attachments"] == 4  # the zip, a.txt, the email, inner.txt
+    assert stats["attachments_containers"] == 1
+    assert stats["attachments_exceptions"] == 0
+    assert any("INNERBODY" in h for h in recorded_render)
+    header = next(h for h in recorded_render if 'class="body"' in h and "Outer" in h)
+    assert "Forwarded.eml" in header and "Forwarded.eml/inner.txt" in header
+
+
 def test_expand_zips_off_leaves_zip_as_placeholder(tmp_path, fake_render):
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as zf:
@@ -466,7 +490,8 @@ def test_appendix_end_to_end(tmp_path, recorded_render, capsys):
     assert stats["appendix_volumes"] == 1
     names = sorted(p.name for p in out.iterdir())
     assert names == [
-        "00 START HERE.pdf", "Attachments 01 of 01.pdf", "Redaction word list.txt", "Volume 01 of 01.pdf", "manifest.json",
+        "00 START HERE.pdf", "Attachments 01 of 01.pdf", "Message list - DO NOT RELEASE.csv", "Redaction word list.txt",
+        "Volume 01 of 01.pdf", "manifest.json",
     ]
 
     # One Bates sequence: the appendix picks up where the message volume stops.
@@ -631,3 +656,47 @@ def test_calendar_copies_follow_the_message_dedup_flag(tmp_path, fake_render, de
     # Counted after dedup: START HERE says how many of the volumes' messages are calendar items.
     assert (stats["messages"], stats["calendar_items"], stats["duplicates_removed"]) == (items, items, removed)
     assert stats["messages_found"] == 3 and stats["calendar_without_people"] == 0
+
+
+def test_files_a_zip_could_not_give_are_listed(tmp_path, recorded_render):
+    """Partly damaged: its page, the exceptions table and START HERE name the
+    file. Wholly damaged: the zip is an exception, and nothing says that its
+    files follow."""
+    from test_archives import _damage, _zip
+
+    text = "".join(f"line {i * 7919}\n" for i in range(200))
+    partly = _damage(_zip([("good.txt", "fine"), ("bad.txt", text)]), b"bad.txt")
+    wholly = _damage(_zip([("lost.txt", text)]), b"lost.txt")
+    inbox = tmp_path / "extract" / "Inbox"
+    inbox.mkdir(parents=True)
+    write_eml(make_message(subject="Records", attachments=[("partly.zip", partly), ("wholly.zip", wholly)]), inbox / "1.eml")
+    stats = cli.build_volumes(tmp_path / "extract", tmp_path / "out", _options(convert_attachments=True), tmp_path / "work")
+    assert stats["errors"] == 0 and stats["attachments_containers"] == 1 and stats["attachments_exceptions"] == 1
+    table = next(h for h in reversed(recorded_render) if "Not everything inside this zip archive could be shown" in h)
+    assert "bad.txt: damaged, could not be read" in table
+    assert "None of the files inside this zip archive could be shown" in table
+    note = next(h for h in recorded_render if "wholly.zip" in h and "lost.txt: damaged" in h)
+    assert "follow as" not in note
+    assert "held files that could" in recorded_render[-1]
+    listed = (tmp_path / "out" / "Message list - DO NOT RELEASE.csv").read_text("utf-8-sig")
+    assert "its files follow, except: bad.txt: damaged" in listed
+
+
+@pytest.mark.parametrize("extra", [{}, {"appendix_over": 0}, {"survey": True}])
+def test_what_could_not_be_cleaned_is_on_start_here_and_in_no_volume(tmp_path, recorded_render, monkeypatch, extra):
+    from pst2pdf import convert
+
+    real = convert.sanitize_pdf
+    monkeypatch.setattr(convert, "sanitize_pdf", lambda *a, **k: real(*a, **k) | {"uncropped": 2, "unchecked": 1})
+    pdf = tmp_path / "a.pdf"
+    _fake_render_pdf("", pdf)
+    inbox = tmp_path / "extract" / "Inbox"
+    inbox.mkdir(parents=True)
+    write_eml(make_message(subject="Plans", attachments=[("plans.pdf", pdf.read_bytes())]), inbox / "1.eml")
+    stats = cli.build_volumes(tmp_path / "extract", tmp_path / "out", _options(convert_attachments=True, **extra), tmp_path / "work")
+    (line,) = stats["uncleaned"]
+    assert line.startswith("“plans.pdf” (message 1") and "the cropped-off part of 2 pictures; drawing instructions" in line
+    assert "T-" in line or extra.get("survey")
+    naming = [h for h in recorded_render if "cropped-off part" in h]
+    assert len(naming) == 1 and "may still hold something nobody can see" in naming[0]
+    assert "Volume 01" in line and extra == {} or "Attachments 01" in line or extra.get("survey")
