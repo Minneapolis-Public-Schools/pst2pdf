@@ -244,9 +244,10 @@ def _thread_groups(entries: list[Organized]) -> list[list[int]]:
         addr_owner: dict[str, int] = {}
         for i in members:
             for p in entries[i].model.participants:
-                if not p.address:
+                key = p.address or p.name.casefold()  # Outlook often records names alone
+                if not key:
                     continue
-                owner = addr_owner.setdefault(p.address, i)
+                owner = addr_owner.setdefault(key, i)
                 if owner != i:
                     uf.union(owner, i)
 

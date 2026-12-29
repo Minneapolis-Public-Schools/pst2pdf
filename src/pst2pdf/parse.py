@@ -584,6 +584,8 @@ def _header(msg: EmailMessage, name: str) -> str:
 # Only the sender's own copy (Sent Items, usually) has it.
 READPST_BCC_HEADER = "X-libpst-forensic-bcc"
 
+_NAME_AND_ADDRESS_RE = re.compile(r"^([^<>]*)<([^<>]*)>$")
+
 
 def _display_names(value: str) -> list[str]:
     """Split a semicolon-separated MAPI display list into one name per entry."""
@@ -596,6 +598,64 @@ def _mailbox(name: str) -> str:
     if "," in name and "<" not in name:
         return '"' + name.replace('"', "") + '"'
     return name
+
+
+def _split_display_list(value: str) -> list[str]:
+    """*value* at each semicolon outside quotes and angle brackets."""
+    pieces, start, quoted, angled = [], 0, False, False
+    for i, ch in enumerate(value):
+        if ch == '"':
+            quoted = not quoted
+        elif quoted:
+            continue
+        elif ch in "<>":
+            angled = ch == "<"
+        elif ch == ";" and not angled:
+            pieces.append(value[start:i])
+            start = i + 1
+    pieces.append(value[start:])
+    return [" ".join(p.split()) for p in pieces if p.strip()]
+
+
+def _recipients(msg: EmailMessage, field_name: str) -> tuple[str, list[Participant]]:
+    """To or Cc as a header value, and as Participants.
+
+    For a message that never went over the internet, readpst writes what
+    Outlook displays: names separated by semicolons, usually without
+    addresses ("Doe, Jane; Bob Smith"). That is not an email header, and the
+    email parser kept the first name and dropped the others, from the page and
+    from the redaction word list. Such a list is read as Outlook wrote it. A
+    header with commas, or a group ("Team: a@x, b@x;"), is parsed as mail.
+    """
+    raw = next((str(v) for k, v in msg.raw_items() if k.lower() == field_name.lower()), "")
+    try:
+        # Decodes =?utf-8?...?= and joins folded lines, and reads nothing into the rest.
+        fetched = policy.default.header_fetch_parse("Subject", raw)
+        text = " ".join(str(fetched).split())
+    except Exception:  # noqa: BLE001 - a malformed header is parsed as before
+        text = ""
+    pieces = _split_display_list(text)
+    names_only = bool(pieces) and not any(c in text for c in "@<")
+    is_group = ":" in re.sub(r'"[^"]*"|<[^>]*>', "", text)
+    if is_group or not (len(pieces) > 1 or names_only):
+        header = _header(msg, field_name)
+        return header, _participants(header)
+    entries: list[str] = []
+    people: list[Participant] = []
+    for piece in pieces:
+        found = _NAME_AND_ADDRESS_RE.match(piece)
+        if found:
+            name, address = found.group(1).replace('"', "").strip(), found.group(2).strip()
+            entries.append(f"{_mailbox(name)} <{address}>" if name else address)
+            people.append(Participant(name=name, address=address.lower()))
+        elif "@" in piece:  # an address, or several with commas
+            entries.append(piece)
+            people += _participants(piece)
+        else:
+            name = piece.replace('"', "").strip()
+            entries.append(_mailbox(name))
+            people.append(Participant(name=name, address=""))
+    return ", ".join(entries), people
 
 
 def _bcc(msg: EmailMessage) -> tuple[str, list[Participant]]:
@@ -706,12 +766,13 @@ def _parse_message(raw: bytes, path: Path, folder: str, depth: int = 0) -> Messa
 
     subject = _header(msg, "Subject")
     from_addr = _header(msg, "From")
-    to_addrs = _header(msg, "To")
-    cc_addrs = _header(msg, "Cc")
+    to_addrs, to_people = _recipients(msg, "To")
+    cc_addrs, cc_people = _recipients(msg, "Cc")
     bcc_addrs, bcc_people = _bcc(msg)
-    participants = _participants(from_addr, to_addrs, cc_addrs)
-    have = {(p.name, p.address) for p in participants}
-    participants += [p for p in bcc_people if (p.name, p.address) not in have]
+    participants: list[Participant] = []
+    for person in [*_participants(from_addr), *to_people, *cc_people, *bcc_people]:
+        if (person.name or person.address) and person not in participants:
+            participants.append(person)
 
     return MessageModel(
         source=path,

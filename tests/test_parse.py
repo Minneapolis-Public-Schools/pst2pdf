@@ -781,3 +781,30 @@ def test_unreadable_attached_email_does_not_lose_the_outer_message(tmp_path, cap
     model = _parse_bytes(tmp_path, raw)
     assert "Outer body" in model.body_html
     assert model.attachments[0].content_type == "message/rfc822" and b"Inner" in model.attachments[0].content
+
+
+# --- recipients as Outlook lists them -----------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("raw", "header", "people"),
+    [
+        ("Sam Roe; Ann Lee; Bob Ray", "Sam Roe, Ann Lee, Bob Ray", [("Sam Roe", ""), ("Ann Lee", ""), ("Bob Ray", "")]),
+        ("Doe, Jane; Roe, Sam", '"Doe, Jane", "Roe, Sam"', [("Doe, Jane", ""), ("Roe, Sam", "")]),
+        ("Doe, Jane", '"Doe, Jane"', [("Doe, Jane", "")]),
+        ("sam@x.test; Ann@x.test", "sam@x.test, Ann@x.test", [("", "sam@x.test"), ("", "ann@x.test")]),
+        ("Doe, Jane <J@x.test>; Ann Lee;", '"Doe, Jane" <J@x.test>, Ann Lee', [("Doe, Jane", "j@x.test"), ("Ann Lee", "")]),
+        ("=?utf-8?q?Zo=C3=AB_Roe?=; Ann Lee", "Zoë Roe, Ann Lee", [("Zoë Roe", ""), ("Ann Lee", "")]),
+        ("Sam Roe;\r\n Ann Lee", "Sam Roe, Ann Lee", [("Sam Roe", ""), ("Ann Lee", "")]),
+        # Ordinary mail headers are parsed as they were.
+        ('"Doe; Jane" <j@x.test>, Bob <b@x.test>', '"Doe; Jane" <j@x.test>, Bob <b@x.test>', [("Doe; Jane", "j@x.test"), ("Bob", "b@x.test")]),
+        ("undisclosed-recipients:;", "undisclosed-recipients:;", []),
+    ],
+)
+def test_no_recipient_is_dropped(tmp_path, raw, header, people):
+    """Only the first name of a semicolon list used to be kept."""
+    path = tmp_path / "1.eml"
+    path.write_bytes(f"From: Pat <pat@x.test>\r\nTo: {raw}\r\nCc: {raw}\r\nSubject: s\r\n\r\nhi\r\n".encode())
+    model = parse.parse_eml(path)
+    assert model.to_addrs == header and model.cc_addrs == header
+    assert [(p.name, p.address) for p in model.participants if p.address != "pat@x.test"] == people

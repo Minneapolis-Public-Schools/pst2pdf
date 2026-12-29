@@ -113,7 +113,9 @@ communicating only through the dataclasses in `model.py`:
    can reach the PDF outside page content. readpst writes no `Bcc:` header;
    the message’s PR_DISPLAY_BCC (display names only) arrives as
    `X-libpst-forensic-bcc`, which parse reads into `bcc_addrs` for the
-   header’s Bcc line, and dedup carries it onto the kept copy. An email
+   header’s Bcc line, and dedup carries it onto the kept copy. `To` and `Cc`
+   can be Outlook’s display list too (`Doe, Jane; Bob Smith`, no addresses),
+   which the email parser cuts to its first name: `_recipients` reads it. An email
    attached to an email arrives as an unnamed `message/rfc822` part, which
    `walk()` descends into: the inner email used to vanish and its files were
    listed as the outer message’s. `_own_parts` stops there, and
