@@ -142,7 +142,9 @@ communicating only through the dataclasses in `model.py`:
    and Bates numbers as emoji. Message rendering runs in a `ProcessPoolExecutor`
    as before. `render_pdf` patches WeasyPrint’s min-content measurement so
    `overflow-wrap: anywhere` counts for every text box (on 70 only a box at a
-   line start could break, so tables grew past the page), then counts text
+   line start could break, so tables grew past the page), and measures 200
+   characters at a time, since measuring all the text left for every
+   character made a long run in a table cell seem to hang. It then counts text
    and image boxes outside the page: a message page with any is re-rendered
    as plain text (`offpage_fallbacks`), any other page is logged and counted
    (`offpage_text`, should be 0). Text outside the page can still come from
