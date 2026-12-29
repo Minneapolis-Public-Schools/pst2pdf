@@ -323,9 +323,10 @@ output/
 ├── Volume 02 of 04.pdf
 ├── ...
 ├── Attachments 01 of 02.pdf       only with --appendix-over: long attachments, each behind a header page
+├── Message list - DO NOT RELEASE.csv   one row per message: people, folders, Message-ID, page range (keep back)
 ├── Redaction word list.txt        every sender and recipient name and address (keep back)
 ├── Pre-marked terms - DO NOT RELEASE.txt   per-term hit counts, only with --terms or --patterns (keep back)
-├── manifest.json                  counts, per-volume SHA-256, page ranges, options used (keep back)
+├── manifest.json                  the archive’s SHA-256, counts, per-volume SHA-256, page ranges, options used (keep back)
 └── Original attachments - DO NOT RELEASE/  only with --keep-natives: unredacted, never zipped
 ```
 
@@ -363,6 +364,21 @@ output/
   attendee list, each version stays.
   A zip attachment gets one page listing its contents, and the
   files inside it follow as attachments of their own.
+* **The message list** is a spreadsheet with a row for every message: its
+  full sender, recipient and folder lists, its Message-ID, the volume and
+  pages it is on, and what became of each attachment, with the reviewers’
+  reason for any that was left out. Lawyers can start a log of withheld
+  messages from a copy of it. It counts what was found in the archive, not
+  what reached the volumes, so a message that could not be read or shown has a
+  row whose status begins `NOT IN THE VOLUMES`. Contacts and other items that
+  are not messages are counted on START HERE but not listed. A production run
+  writes it; `--triage` and `--survey` do not. With `--no-bates` it gives the
+  volume and the page of that PDF, but no page numbers.
+* **The archive’s SHA-256**, with its file name and size, is on START HERE,
+  in the manifest and at the end of the run’s messages. It is a fingerprint of
+  the exact file: run `shasum -a 256 export.pst` on any copy, and the same
+  result means the same file. The run stops if the archive changes while it is
+  being read. The file name can be a person’s name, so no volume shows it.
 * **Attachments without pages of their own** get a one-page note in their
   place. Anything that cannot be converted gets a placeholder saying why and
   a line in the exceptions table behind the index in Volume 01, so its file

@@ -111,7 +111,7 @@ def test_volumes_end_to_end(tmp_path, fake_render):
     assert stats["messages_with_images"] == 0
 
     names = sorted(p.name for p in out.iterdir())
-    assert names == ["00 START HERE.pdf", "Redaction word list.txt", "Volume 01 of 01.pdf", "manifest.json"]
+    assert names == ["00 START HERE.pdf", "Message list - DO NOT RELEASE.csv", "Redaction word list.txt", "Volume 01 of 01.pdf", "manifest.json"]
 
     reader = PdfReader(str(out / "Volume 01 of 01.pdf"))
     labels = reader.page_labels
@@ -490,7 +490,8 @@ def test_appendix_end_to_end(tmp_path, recorded_render, capsys):
     assert stats["appendix_volumes"] == 1
     names = sorted(p.name for p in out.iterdir())
     assert names == [
-        "00 START HERE.pdf", "Attachments 01 of 01.pdf", "Redaction word list.txt", "Volume 01 of 01.pdf", "manifest.json",
+        "00 START HERE.pdf", "Attachments 01 of 01.pdf", "Message list - DO NOT RELEASE.csv", "Redaction word list.txt",
+        "Volume 01 of 01.pdf", "manifest.json",
     ]
 
     # One Bates sequence: the appendix picks up where the message volume stops.

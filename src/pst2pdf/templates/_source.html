@@ -1,0 +1,9 @@
+{#-
+  The archive a run was made from, on START HERE (both kinds) and the
+  attachment survey. Context: source (None, or report.source_context()). The
+  file name can be a person's, so no page of a volume may include this.
+-#}
+{%- if source %}
+  <p class="found">Archive: {{ source.name }} ({{ source.size }}, {{ source.bytes | thousands }} bytes).
+    SHA-256: {{ source.sha256 }}. The same file always gives the same SHA-256, so it shows which export these pages came from.</p>
+{%- endif %}

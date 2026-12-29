@@ -192,7 +192,11 @@ communicating only through the dataclasses in `model.py`:
 6. **report.py + wordlist.py** — placeholders, cross-references, zip-contents
    sheets, the index, the exceptions table (front matter behind the index),
    START HERE, the DO NOT RELEASE pre-mark file, manifest.json, and the word
-   list. A converted attachment gets no sheet of its own; only an attachment
+   list. **messagelist.py** writes the message list from the organized
+   entries, not the bundles, so a message with no page has a row saying so.
+   START HERE and the manifest record the archive’s name, size and SHA-256
+   (`Options.source`). The name can be a person’s: never in a volume.
+   A converted attachment gets no sheet of its own; only an attachment
    with no pages of its own does. START HERE ends with “Largest attachments”:
    one sentence on how much of the total the top 10 fill, then a short table.
    START HERE is kept back, so filenames are fine there.
@@ -355,6 +359,7 @@ output/
 ├── 00 START HERE.pdf
 ├── Volume 01 of 04.pdf        index pages, then the exceptions table, then messages with attachments
 ├── Attachments 01 of 02.pdf   only with --appendix-over: long attachments, each behind a header sheet
+├── Message list - DO NOT RELEASE.csv   every message found: people, folders, Message-ID, pages, attachments
 ├── Redaction word list.txt
 ├── Pre-marked terms - DO NOT RELEASE.txt   only with --terms; per-term counts never go anywhere else
 ├── manifest.json
@@ -403,6 +408,7 @@ pst2pdf/
 │   ├── render.py  templates/
 │   ├── confine.py        # keeps LibreOffice to its own files (Landlock)
 │   ├── pdfclean.py       # hidden data and cropped-off picture parts, out of converted PDFs
+│   ├── messagelist.py    # the message list CSV
 │   ├── convert.py  report.py  wordlist.py  assemble.py  premark.py
 │   ├── survey.py         # page budget: START HERE’s largest attachments, --survey
 │   ├── decisions.py      # --decisions: the reviewers’ per-attachment decisions (latest, omit)

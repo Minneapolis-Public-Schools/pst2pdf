@@ -20,7 +20,7 @@ from dataclasses import dataclass, replace
 from datetime import date, datetime
 from pathlib import Path
 
-from . import __version__, archives, assemble, decisions, extract, natives, organize, parse, render, report, searchreport, survey, wordlist
+from . import __version__, archives, assemble, decisions, extract, messagelist, natives, organize, parse, render, report, searchreport, survey, wordlist
 from . import calendar as icscal
 from .model import (
     AppendixItem,
@@ -32,6 +32,7 @@ from .model import (
     NativeFile,
     Options,
     PageRange,
+    SourceFile,
 )
 
 log = logging.getLogger(__name__)
@@ -95,6 +96,7 @@ def parse_tree(extract_root: Path, stats: dict) -> list[MessageModel]:
     calendar items) are left alone.
     """
     models: list[MessageModel] = []
+    stats["unread"] = []
     # readpst wraps everything in one directory named after the archive; that
     # name means nothing to the reader, so folder paths start below it.
     children = [c for c in extract_root.iterdir() if c.is_dir()]
@@ -119,6 +121,7 @@ def parse_tree(extract_root: Path, stats: dict) -> list[MessageModel]:
         except Exception as exc:
             log.error("failed to parse %s: %s", path, exc)
             stats["errors"] += 1
+            stats["unread"].append({"folder": folder, "file": path.name, "reason": f"{type(exc).__name__}: {exc}"})
     for model in models:
         if model.date is not None and model.date.tzinfo is not None:
             model.date = model.date.astimezone()
@@ -761,6 +764,10 @@ def build_volumes(extract_root: Path, output_dir: Path, options: Options, work: 
     else:
         stage("Writing guide, word list, and manifest")
         wordlist.write([e.model for e in entries], output_dir)
+        messagelist.write(
+            entries, bundles, plan, options, output_dir, stats["render_failures"], stats["unread"]
+        )
+        stats["messages_missing"] = len(entries) - len(bundles) + len(stats["unread"])
         if options.keep_natives:
             natives.write_kept(bundles, output_dir)
     stats["finished"] = datetime.now().astimezone()
@@ -1106,7 +1113,7 @@ def main(argv: list[str] | None = None) -> int:
     if not args.request_id:
         print(
             f"No --request-id given: using '{options.request_id}' on START HERE and in the PDF titles "
-            "(the archive's file name is never used, since it could be a person's name)",
+            "(the archive's file name is not used for that, since it could be a person's name)",
             file=sys.stderr,
         )
     if options.survey:
@@ -1131,9 +1138,17 @@ def main(argv: list[str] | None = None) -> int:
     args.output_dir.mkdir(parents=True, exist_ok=True)
 
     def run(work: Path) -> dict:
+        stage("Recording the archive's SHA-256")
+        before = args.pst.stat()
+        source = SourceFile(name=args.pst.name, size=before.st_size, sha256=report.sha256_file(args.pst))
         stage("Extracting messages from the archive")
         extract_root = extract.extract_pst(args.pst, work / "extract")
-        return build_volumes(extract_root, args.output_dir, options, work / "build")
+        after = args.pst.stat()
+        if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
+            raise extract.ExtractError(f"{args.pst.name} changed while it was being read; run again once nothing is writing to it")
+        stats = build_volumes(extract_root, args.output_dir, replace(options, source=source), work / "build")
+        stats["source"] = source
+        return stats
 
     try:
         if args.work_dir is not None:
@@ -1159,6 +1174,7 @@ def main(argv: list[str] | None = None) -> int:
         _print_triage_summary(stats)
     else:
         _print_volume_summary(stats)
+    print(f"Archive SHA-256: {stats['source'].sha256}")
     return 1 if stats["errors"] else 0
 
 

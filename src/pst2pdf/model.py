@@ -281,6 +281,16 @@ class SearchReport:
 
 
 @dataclass
+class SourceFile:
+    """The archive a run was made from, for START HERE, the survey and the
+    manifest. Its name can be a person's, so it never goes in a volume."""
+
+    name: str
+    size: int
+    sha256: str
+
+
+@dataclass
 class BatesSpec:
     prefix: str = "DOC-"
     start: int = 1
@@ -308,6 +318,7 @@ class Options:
     decisions_file: Path | None = None  # --decisions: the survey CSV with the reviewers' decision column filled in
     withheld_by: str = ""  # --withheld-by: who a "latest" note says withheld a copy; "" = neutral wording
     search_report: SearchReport | None = None  # --search-report: the Purview query, on START HERE and in the manifest
+    source: SourceFile | None = None  # the archive's name, size and hash, on START HERE and in the manifest
     patterns: list[str] = field(default_factory=list)  # e.g. ["phone", "student-id"]
     student_id_regex: str | None = None
     overlay: dict[str, str] | None = None  # premark category -> overlay text (e.g. a statute citation)

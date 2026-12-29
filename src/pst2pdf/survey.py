@@ -369,6 +369,14 @@ def manifest_section(budget: PageBudget) -> dict[str, Any]:
 # --- CSV --------------------------------------------------------------------
 
 
+def source_context(options: Options) -> dict[str, Any] | None:
+    """For _source.html: the archive behind this run."""
+    src = options.source
+    if src is None:
+        return None
+    return {"name": src.name, "size": render.human_size(src.size), "bytes": src.size, "sha256": src.sha256}
+
+
 def excel_cell(value: Any) -> Any:
     """Attachment names come from strangers. A cell Excel would read as a
     formula (=, +, -, @, or a leading tab/return) is prefixed with a quote."""
@@ -460,6 +468,7 @@ def build_survey_html(options: Options, budget: PageBudget, stats: Any = None) -
     return render.build_template(
         "survey.html",
         request_id=options.request_id,
+        source=source_context(options),
         prepared=_day(get("started", None)),
         budget=budget,
         top=_top_context(budget, REPORT_TOP),

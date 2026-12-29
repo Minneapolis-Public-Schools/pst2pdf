@@ -52,13 +52,18 @@ care:
 * **`Redaction word list.txt`** lists every sender and recipient name and
   address, Bcc recipients and the organizers and attendees of calendar items
   included.
+* **`Message list - DO NOT RELEASE.csv`** lists every message’s sender,
+  recipients (Bcc included), subject, folders and Message-ID, with its
+  attachments’ names and the reviewers’ notes.
 * **`Pre-marked terms - DO NOT RELEASE.txt`** (with `--terms` or
   `--patterns`) lists the names and terms you asked to have marked, with
   counts.
 * **`00 START HERE.pdf`** and **`Attachment survey.pdf`** name the largest
-  attachments, and with `--search-report` they show the Purview query, which
+  attachments and the archive’s own file name, size and SHA-256, and with
+  `--search-report` they show the Purview query, which
   often names people, with the case, search and export names.
-* **`manifest.json`** records counts, file hashes and the options used. It
+* **`manifest.json`** records counts, file hashes, the archive’s file name
+  and the options used. It
   can include attachment file names, the reviewers’ notes, and with
   `--search-report` the Purview query and the case, search and export names.
   The address of whoever ran the export is never read from the report.

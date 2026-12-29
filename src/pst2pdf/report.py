@@ -33,6 +33,7 @@ from .model import AppendixItem, AttachmentEntry, MessageBundle, NativeFile, Opt
 
 START_HERE_NAME = "00 START HERE.pdf"
 MANIFEST_NAME = "manifest.json"
+MESSAGE_LIST_NAME = "Message list - DO NOT RELEASE.csv"  # messagelist.py writes it
 WORDLIST_NAME = "Redaction word list.txt"
 NATIVES_DIR_NAME = natives.NATIVES_DIR_NAME
 PREMARK_DETAIL_NAME = "Pre-marked terms - DO NOT RELEASE.txt"
@@ -76,6 +77,7 @@ class RunStats:
     native_bytes: int = 0  # --triage: their total size
     attachments_appendix: int = 0  # slots whose pages are in the appendix volumes (--appendix-over), a pointer page in their place
     appendix_items: int = 0  # distinct items in the appendix volumes
+    messages_missing: int = 0  # items that could not be read or shown; the message list has a row for each
     skipped_non_mail: int = 0
     rtf_fallbacks: int = 0
     render_fallbacks: int = 0  # messages shown unformatted or header-only because rendering failed
@@ -239,7 +241,7 @@ def _names(header: str, limit: int | None = None) -> str:
     return ", ".join(people)
 
 
-def _range_text(spec, rng: PageRange | None) -> str:
+def page_range_text(spec, rng: PageRange | None) -> str:
     if rng is None:
         return ""
     if rng.start == rng.end:
@@ -430,7 +432,7 @@ def build_crossref_html(
         msg=_message_ref(bundle),
         first=_message_ref(first_bundle),
         bates=options.stamp_bates,
-        first_range=_range_text(options.bates, first_range) if options.stamp_bates else "",
+        first_range=page_range_text(options.bates, first_range) if options.stamp_bates else "",
         first_volume=volume_name(plan, first_range.start if first_range else None),
         request_id=options.request_id,
     )
@@ -486,7 +488,7 @@ def build_appendix_pointer_html(
         pages=_pages_phrase(item.converted.page_count) if item.converted.page_count else "",
         messages=len(_carrier_messages(item.carriers)),
         bates=options.stamp_bates,
-        item_range=_range_text(options.bates, rng) if options.stamp_bates else "",
+        item_range=page_range_text(options.bates, rng) if options.stamp_bates else "",
         volume=appendix_volume_name(plan, item.number),
         over=options.appendix_over or 0,
         request_id=options.request_id,
@@ -603,7 +605,7 @@ def _appendix_volume_rows(plan: Plan, options: Options) -> list[dict[str, Any]]:
     return [
         {
             "name": Path(v.path).name[: -len(".pdf")],
-            "range": _range_text(options.bates, v.bates),
+            "range": page_range_text(options.bates, v.bates),
             "pages": v.page_count or (v.bates.end - v.bates.start + 1),
             "first_item": v.first_seq,
             "last_item": v.last_seq,
@@ -648,7 +650,7 @@ def _volume_rows(plan: Plan, options: Options) -> list[dict[str, Any]]:
                 "number": v.number,
                 "total": v.total,
                 "name": Path(v.path).stem,
-                "range": _range_text(options.bates, v.bates),
+                "range": page_range_text(options.bates, v.bates),
                 "pages": v.page_count or (v.bates.end - v.bates.start + 1),
                 "first_seq": v.first_seq,
                 "last_seq": v.last_seq,
@@ -718,7 +720,7 @@ def build_index_html(
         volume_count=len(plan.volumes),
         page_count=(overall.end - overall.start + 1) if overall else 0,
         bates=options.stamp_bates,
-        overall_range=_range_text(options.bates, overall),
+        overall_range=page_range_text(options.bates, overall),
         volumes=_volume_rows(plan, options),
         rows=_index_rows(bundles, plan, options),
         common_folder=folder,
@@ -886,6 +888,7 @@ def _counts(stats: RunStats, plan: Plan | None, options: Options) -> dict[str, A
         "attachments_containers": stats.attachments_containers,
         "attachments_appendix": stats.attachments_appendix,
         "appendix_items": stats.appendix_items,
+        "messages_missing": stats.messages_missing,
         "skipped_non_mail": stats.skipped_non_mail,
         "rtf_fallbacks": stats.rtf_fallbacks,
         "render_fallbacks": stats.render_fallbacks,
@@ -894,7 +897,7 @@ def _counts(stats: RunStats, plan: Plan | None, options: Options) -> dict[str, A
         "blocked_urls": stats.blocked_urls,
         "volumes": len(plan.volumes) if plan else 0,
         "pages": pages,
-        "range": _range_text(options.bates, overall) if options.stamp_bates else "",
+        "range": page_range_text(options.bates, overall) if options.stamp_bates else "",
         "example_label": options.bates.label(overall.start if overall else options.bates.start),
     }
 
@@ -920,6 +923,8 @@ def build_start_here_html(options: Options, stats: Any, plan: Plan | None) -> st
         first_volume=volumes[0]["name"] + ".pdf" if volumes else "Volume 01 of 01.pdf",
         wordlist_name=WORDLIST_NAME,
         manifest_name=MANIFEST_NAME,
+        message_list_name=MESSAGE_LIST_NAME,
+        source=survey.source_context(options),
         premark_detail_name=PREMARK_DETAIL_NAME,
         natives_dir=NATIVES_DIR_NAME,
         keep_natives=options.keep_natives,
@@ -964,6 +969,7 @@ def build_start_here_triage_html(options: Options, stats: Any, plan: Plan | None
             for t, (n, b) in sorted(by_type.items(), key=lambda kv: (-kv[1][0], kv[0]))
         ],
         decisions=bool(options.decisions_file),
+        source=survey.source_context(options),
         order=options.order,
         search=searchreport.context(options.search_report),
     )
@@ -1268,6 +1274,7 @@ def write_manifest(
     opts = _jsonable(options)
     opts["terms_file"] = bool(options.terms_file)
     opts["decisions_file"] = bool(options.decisions_file)
+    opts.pop("source", None)  # in its own block
     opts["search_report"] = bool(options.search_report)  # the report itself goes in its own block
     doc = {
         "pst2pdf_version": __version__,
@@ -1276,6 +1283,7 @@ def write_manifest(
         "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "started": st.started.isoformat() if st.started else None,
         "finished": st.finished.isoformat() if st.finished else None,
+        "source": _jsonable(options.source),
         "counts": counts,
         "bates": {
             "stamped": options.stamp_bates,  # false: planned but never printed on the page

@@ -5,7 +5,7 @@
   request_id, prepared, budget (model.PageBudget), top (survey._top_context),
   by_type, what_if, messages_found, duplicates_removed, render_failures,
   attachment_exceptions, dedup_attachments, convert_attachments, settings,
-  csv_name, search (None or searchreport.context()). It names attachments, so it is kept back like START HERE.
+  csv_name, source (for _source.html), search (None or searchreport.context()). It names attachments, so it is kept back like START HERE.
 -#}
 {% extends "_base.html" %}
 {% block page_margin_boxes %}
@@ -145,6 +145,7 @@
   {%- include "_search.html" %}
 
   <h2>How this was counted</h2>
+  {%- include "_source.html" %}
   <p>Every message was laid out and every attachment converted just as a full run would do it, and the pages were
     counted. The index at the front of Volume 01 was laid out too. Notes that stand in for an attachment are
     counted as one page each, which is what they are. A full run with the same settings should come within a few

@@ -54,7 +54,8 @@ cli.py       orchestration and flags
 7. `premark.apply(volume_paths, terms, options)` when a term list or patterns
    were given (appendix volumes included), then `report.write_premark_detail`
    for the per-term file.
-8. `wordlist.write`, `report.write_start_here`, `report.write_manifest`.
+8. `wordlist.write`, `messagelist.write`, `report.write_start_here`,
+   `report.write_manifest`.
    The exceptions table is not a file of its own: step 5 renders it as front
    matter behind the index.
 9. (Removed: `--separate` wrote the legacy per-message tree. It is now an
@@ -78,6 +79,7 @@ cli.py       orchestration and flags
 ├── Attachments 01 of 02.pdf       (only with --appendix-over: long attachments, one sheet each)
 ├── Redaction word list.txt
 ├── Pre-marked terms - DO NOT RELEASE.txt   (only with --terms or --patterns)
+├── Message list - DO NOT RELEASE.csv
 ├── manifest.json
 └── Original attachments - DO NOT RELEASE/   (only with --keep-natives; the wrapper never zips it)
 ```
@@ -323,6 +325,18 @@ Letter size, the same font as messages, `font-variant-ligatures: none`,
   much was collected, and a folder name is whatever the mailbox owner typed.
   Header values get `white-space: nowrap; overflow-wrap: normal` so a name never
   wraps mid-way. Long recipient lists wrap between addresses only.
+
+### messagelist.py
+
+* `write(entries, bundles, plan, options, output_dir, render_failures, unread)`
+  writes `Message list - DO NOT RELEASE.csv` in a production run. It walks
+  `entries`, not `bundles`, so a message with no page still has a row, and
+  ends with the items `cli.parse_tree` could not parse (`stats["unread"]`).
+  Page labels are left out with `--no-bates`. `volume_page` is always given.
+* `Options.source` (`SourceFile`: name, size, sha256) is filled by `cli.main`
+  before extraction, which fails if the file’s size or time changed meanwhile.
+  `_source.html` prints it on START HERE and the survey, and the manifest has
+  a `source` block. It never goes in a volume.
 
 ### wordlist.py
 
