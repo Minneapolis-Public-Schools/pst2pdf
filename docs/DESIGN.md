@@ -112,7 +112,9 @@ With `--survey`:
   `MessageModel`: `message_id`, `in_reply_to`, `references`, `thread_index`,
   `participants` (via `email.utils.getaddresses` over From/To/Cc, names
   stripped of quotes, addresses lowercased), `has_images`, `content_hash`,
-  `bcc_addrs`. readpst never writes a `Bcc:` header: it writes the
+  `bcc_addrs`. Attachment names go through `parse._filename`, since
+  readpst’s `filename*=` is cut short by the email parser at characters such
+  as `(`. readpst never writes a `Bcc:` header: it writes the
   message’s PR_DISPLAY_BCC (display names, `;`-separated, no addresses) as
   `X-libpst-forensic-bcc`. `bcc_addrs` is a real `Bcc:` header if there is
   one, then each of those names, quoted when it holds a comma, comma-joined

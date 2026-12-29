@@ -538,10 +538,32 @@ def _embedded_bytes(part: EmailMessage) -> bytes:
     return _READPST_DTSTAMP_RE.sub(lambda m: _stable_dtstamp(m[0], date), raw)
 
 
+# How readpst writes the name of every attachment that has a long one.
+_READPST_NAME_RE = re.compile(r"""^attachment;[ ]*\r?\n[ ]{8}filename\*=[^\r\n]*;\r?\n[ ]{8}filename="([^\r\n]*)"\s*$""")
+
+
+def _filename(part: EmailMessage) -> str | None:
+    """The attachment's whole name.
+
+    readpst writes it twice: percent-encoded, leaving ( ) , ' [ ] @ and others
+    that must be encoded as they are, and then in full. The email parser takes
+    the first and stops at such a character, which turned "report (1).docx"
+    into "report", a file of no known type that was never converted.
+    """
+    raw = next((str(v) for k, v in part.raw_items() if k.lower() == "content-disposition"), "")
+    found = _READPST_NAME_RE.match(raw)
+    if not found:
+        return part.get_filename()
+    name = re.sub(r"\\(.)", r"\1", found.group(1))
+    name = name.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+    # A slash separates a zip from the file inside it (organize, decisions).
+    return name.replace("/", "_")
+
+
 def _embedded_name(part: EmailMessage, subject: str) -> str:
     """A file name for an attached email: its own when it has one, else its
     subject. No "/", which marks a file that came out of another."""
-    name = part.get_filename() or subject or "Attached message"
+    name = _filename(part) or subject or "Attached message"
     name = " ".join(re.sub(r"[/\\\x00-\x1f\x7f]", " ", name).split())
     if name.lower().endswith(".eml"):
         name = name[:-4]
@@ -771,7 +793,7 @@ def _parse_message(raw: bytes, path: Path, folder: str, depth: int = 0) -> Messa
             continue
         if (part["Content-ID"] or "").strip("<>") in inline_cids:
             continue
-        filename = part.get_filename()
+        filename = _filename(part)
         if not filename and part.get_content_disposition() != "attachment":
             continue
         if filename == RTF_BODY_NAME:

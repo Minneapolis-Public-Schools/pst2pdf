@@ -264,3 +264,27 @@ def test_nothing_in_an_archive_goes_unaccounted_for(tmp_path, fake_render):  # n
     assert set(rows) == {f"item {i}" for i in range(15)}
     assert {s for s, r in rows.items() if r["status"] != "In the volumes"} == {"item 14"}
     assert rows["item 12"]["folders"] == "Deleted Items/Old" and rows["item 13"]["folders"] == "Outside"
+
+
+NAMES = ["report (1).docx", "Roe, Sam.docx", "Jane's plan.txt", "Memo [final].txt", "a@b=c.txt", "a;b:c?.txt", "100% (x%20y).txt",
+         'say "hi".txt', "Zo\u00eb \u4e2d (2).txt", "long " + "word " * 40 + "(1).txt", "plain.txt"]
+
+
+@has_readpst
+def test_the_whole_name_of_an_attachment_survives_readpst(tmp_path):
+    """"report (1).docx" became "report", which nothing could convert."""
+    pst = PstFile()
+    inbox = pst.folder("Inbox")
+    for name in NAMES:
+        pst.item(inbox, "IPM.Note", "s", files=[(name, b"x")])
+    tree = extract.extract_pst(pst.write(tmp_path / "a.pst"), tmp_path / "extract")
+    found = [a.filename for p in sorted(tree.rglob("*.eml"), key=lambda p: int(p.stem)) for a in parse.parse_eml(p).attachments]
+    assert found == NAMES
+
+
+@has_libpff
+def test_the_whole_name_of_an_attachment_survives_recovery(tmp_path):
+    pst = PstFile()
+    pst.item(pst.folder("Tasks"), "IPM.Task", "t", files=[(name, b"x") for name in NAMES])
+    _, models = _recovered(tmp_path, pst)
+    assert [a.filename for a in models["t"].attachments] == [n.replace('"', "'") for n in NAMES]

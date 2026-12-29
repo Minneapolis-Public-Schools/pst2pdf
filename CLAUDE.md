@@ -127,7 +127,11 @@ communicating only through the dataclasses in `model.py`:
    `X-libpst-forensic-bcc`, which parse reads into `bcc_addrs` for the
    header’s Bcc line, and dedup carries it onto the kept copy. `To` and `Cc`
    can be Outlook’s display list too (`Doe, Jane; Bob Smith`, no addresses),
-   which the email parser cuts to its first name: `_recipients` reads it. An email
+   which the email parser cuts to its first name: `_recipients` reads it. readpst writes an attachment’s name
+   as an invalid `filename*=` first, leaving `( ) , ' [ ] @` unencoded, and the
+   email parser stops there (“report (1).docx” became “report”, which nothing
+   could convert): `_filename` reads the full name readpst writes after it.
+   Never call `get_filename()` directly. An email
    attached to an email arrives as an unnamed `message/rfc822` part, which
    `walk()` descends into: the inner email used to vanish and its files were
    listed as the outer message’s. `_own_parts` stops there, and

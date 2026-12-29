@@ -808,3 +808,20 @@ def test_no_recipient_is_dropped(tmp_path, raw, header, people):
     model = parse.parse_eml(path)
     assert model.to_addrs == header and model.cc_addrs == header
     assert [(p.name, p.address) for p in model.participants if p.address != "pat@x.test"] == people
+
+
+@pytest.mark.parametrize(
+    ("written", "name"),
+    [("report (1).docx", "report (1).docx"), ("Jane's [2], final.txt", "Jane's [2], final.txt"),
+     (r"say \"hi\" \\ x.txt", 'say "hi" \\ x.txt'), ("Zo\u00eb (1).txt", "Zo\u00eb (1).txt"), ("a/b.txt", "a_b.txt")],
+)
+def test_readpst_attachment_names_are_read_whole(tmp_path, written, name):
+    path = tmp_path / "1.eml"
+    path.write_bytes((
+        'Subject: s\nMIME-Version: 1.0\nContent-Type: multipart/mixed; boundary="b"\n\n--b\nContent-Type: text/plain\n\nhi\n--b\n'
+        "Content-Type: application/octet-stream\nContent-Transfer-Encoding: base64\n"
+        f"Content-Disposition: attachment; \n        filename*=utf-8''{written.replace(' ', '%20')};\n        filename=\"{written}\"\n\n"
+        "aGk=\n\n--b--\n"
+    ).encode())
+    (attachment,) = parse.parse_eml(path).attachments
+    assert attachment.filename == name and attachment.content == b"hi"
