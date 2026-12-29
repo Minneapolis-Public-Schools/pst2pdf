@@ -665,7 +665,7 @@ class Converter:
     def _weasyprint(self, html: str, out: Path, name: str = "") -> Path:
         from . import render
 
-        result = self._layout(render.render_pdf, html, out)
+        result = self._layout(render.render_limited, html, out)
         with self._cache_lock:
             self.blocked_urls += result.blocked
             render.note_offpage(result, name or "attachment")

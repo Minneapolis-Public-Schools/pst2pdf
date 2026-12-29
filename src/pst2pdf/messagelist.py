@@ -43,6 +43,7 @@ COLUMNS = (
 )
 
 IN_VOLUMES = "In the volumes"
+INCOMPLETE = "In the volumes, but incomplete"
 MISSING = "NOT IN THE VOLUMES"
 
 
@@ -84,7 +85,8 @@ def build_csv(entries, bundles: list[MessageBundle], plan: Plan, options: Option
     """*entries*: the organized messages, in final order (message number is
     position + 1). *unread*: {"folder", "file", "reason"} for each item
     of the archive that could not be parsed. *not_shown*: the items, and parts
-    of items, that recover.py could not turn into a page."""
+    of items, that recover.py could not turn into a page. A part ("problem")
+    has a row beside the item's own, whose page is in the volumes."""
     by_seq = {b.seq: b for b in bundles}
     header_only = {int(f["message"]): _line(f.get("reason")) for f in render_failures or ()}
     rows = []
@@ -129,7 +131,7 @@ def build_csv(entries, bundles: list[MessageBundle], plan: Plan, options: Option
         rows.append({
             "folders": item["folder"],
             **{k: _line(item.get(k)) for k in ("type", "date", "from", "subject")},
-            "status": f"{MISSING}: {_line(item['reason'])}",
+            "status": f"{INCOMPLETE if item.get('problem') else MISSING}: {_line(item['reason'])}",
         })
     buf = io.StringIO()
     writer = csv.writer(buf, lineterminator="\r\n")

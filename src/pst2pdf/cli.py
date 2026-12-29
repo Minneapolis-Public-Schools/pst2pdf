@@ -111,7 +111,8 @@ def parse_tree(extract_root: Path, stats: dict) -> list[MessageModel]:
     stats["unread"] = []
     items = recover.load_report(extract_root)
     stats["archive_checked"] = items["checked"]
-    stats["not_shown"] = [r for r in items["not_shown"] if not r.get("contact")]
+    stats["not_shown"] = [r for r in items["not_shown"] if not r.get("contact") and not r.get("problem")]
+    stats["incomplete"] = [r for r in items["not_shown"] if r.get("problem")]
     stats["contacts"] = [r for r in items["not_shown"] if r.get("contact")]
     stats["skipped_non_mail"] += len(stats["contacts"])
     # readpst wraps everything in one directory named after the archive; that
@@ -188,7 +189,7 @@ def _render_fallback(
     for level in ("offpage" if offpage else "text", "header"):
         html = render.fallback_html(entry.model, level, **_header_origin(entry, seq, options))
         try:
-            result = run(render.render_pdf, html, out)
+            result = run(render.render_limited, html, out)
         except Exception as exc:
             log.error("fallback (%s) for message %d also failed: %s", level, seq, exc)
             continue
@@ -261,11 +262,11 @@ def _render_messages(
             html = page(seq)
             out = out_dir / f"{seq:05d}.pdf"
             try:
-                fut = pool.submit(render.render_pdf, html, out)
+                fut = pool.submit(render.render_limited, html, out)
             except BrokenProcessPool:  # a worker was killed: what it held is in *short* or on its way there
                 pool.shutdown()
                 pool = make_executor(jobs)
-                fut = pool.submit(render.render_pdf, html, out)
+                fut = pool.submit(render.render_limited, html, out)
             pending[fut] = _Pending(seq, out)
             if len(pending) >= max_pending:
                 for f in wait(pending, return_when=FIRST_COMPLETED)[0]:
@@ -277,7 +278,7 @@ def _render_messages(
     for job in short:  # one at a time, with nothing else running
         fut = Future()
         try:
-            fut.set_result(run(render.render_pdf, page(job.seq), job.out))
+            fut.set_result(run(render.render_limited, page(job.seq), job.out))
         except Exception as exc:
             fut.set_exception(exc)
         pending[fut] = job
@@ -802,6 +803,7 @@ def build_volumes(extract_root: Path, output_dir: Path, options: Options, work: 
     outcome = stats.get("decision_outcome")
     bundles = _build_bundles(entries, message_pdfs, converted, options, outcome.slots if outcome else None)
     stats["messages_missing"] = len(entries) - len(bundles) + len(stats["unread"]) + len(stats["not_shown"])
+    stats["messages_incomplete"] = len({r["id"] for r in stats["incomplete"]})
     appendix = _assign_appendix(bundles, converted, options)
     _mark_containers(bundles, containers, options)
     files = natives.assign_ids(bundles) if options.triage else []
@@ -875,7 +877,7 @@ def build_volumes(extract_root: Path, output_dir: Path, options: Options, work: 
         wordlist.write([e.model for e in entries], output_dir)
         messagelist.write(
             entries, bundles, plan, options, output_dir, stats["render_failures"], stats["unread"],
-            [*stats["not_shown"], *stats["contacts"]],
+            [*stats["incomplete"], *stats["not_shown"], *stats["contacts"]],
         )
         if options.keep_natives:
             natives.write_kept(bundles, output_dir)
@@ -1319,6 +1321,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Zip archives with files that could not be shown: {stats['attachments_containers_partial']:,}")
     if stats.get("messages_missing"):
         print(f"Items not in the volumes: {stats['messages_missing']:,}")
+    if stats.get("messages_incomplete"):
+        print(f"Messages shown without something attached to them: {stats['messages_incomplete']:,}")
     if not stats.get("archive_checked", True):
         print("Could not check the archive for items left out: compare the counts with the export report")
     print(f"Archive SHA-256: {stats['source'].sha256}")

@@ -509,16 +509,21 @@ _BODY_TYPES = frozenset({"text/plain", "text/html", "text/calendar"})
 def _unnamed(part: EmailMessage, content: bytes, number: int) -> str:
     """A name for an attachment that has none, with the extension its bytes
     call for, so that it is converted and an archive is opened."""
+    return "Unnamed attachment" + (f" {number}" if number > 1 else "") + extension_for(part.get_content_type(), content)
+
+
+def extension_for(content_type: str, content: bytes) -> str:
+    """The extension the bytes of a file call for (".pdf"), or ""."""
     from .convert import detect
 
-    kind, ext = detect("", part.get_content_type(), content)
+    kind, ext = detect("", content_type, content)
     if not kind and content.strip() and b"\0" not in content:
         try:
             content.decode("utf-8")
             kind, ext = "text", "txt"
         except UnicodeDecodeError:
             pass
-    return "Unnamed attachment" + (f" {number}" if number > 1 else "") + (f".{ext}" if kind and ext else "")
+    return f".{ext}" if kind and ext else ""
 
 
 def _own_parts(msg: EmailMessage) -> Iterator[EmailMessage]:

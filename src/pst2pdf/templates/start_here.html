@@ -63,7 +63,10 @@
       its folders{% if bates %}, its page numbers{% endif %}, and what became of each attachment.
       {%- if counts.messages_missing %} <strong>{{ counts.messages_missing | thousands }} item{{ " is" if counts.messages_missing == 1 else "s are" }}
       not in the volumes because {{ "it" if counts.messages_missing == 1 else "they" }} could not be read or shown.</strong>
-      The status column says which.{% endif %} Keep this file back.</li>
+      The status column says which.{% endif %}
+      {%- if counts.messages_incomplete %} <strong>{{ counts.messages_incomplete | thousands }} item{{ " is" if counts.messages_incomplete == 1 else "s are" }}
+      in the volumes without something that was attached to {{ "it" if counts.messages_incomplete == 1 else "them" }}.</strong>
+      Look for “but incomplete” in the status column.{% endif %} Keep this file back.</li>
     {%- if coverage %}
     <li><strong>{{ premark_detail_name }}</strong>: the names and terms that were marked for redaction in advance,
       with a count for each. Keep this file back.</li>

@@ -437,6 +437,47 @@ def test_long_run_in_a_table_is_measured_in_slices(tmp_path, monkeypatch):
 
 
 @needs_weasyprint
+def test_a_float_across_a_page_break_does_not_add_pages_for_ever(tmp_path, caplog):
+    """Two floated links in a table, the second one crossing the end of the
+    page: WeasyPrint 70 broke it again on every page that followed, and the
+    run hung on its last message. Where it crosses matters to a few pixels."""
+    caplog.set_level("INFO", logger="pst2pdf.render")
+    link = '<a style="clear:left; float:left !important; margin:0 1em 1em 0"><span>' + "x" * 170 + "</span></a>"
+    part = f'<div><span style="font-size:12pt">{link}<strong>Farrightington %s</strong></span><br><br><br></div>'
+    for height in range(550, 580, 5):
+        filler = f'<div style="height:{height}px"></div>'
+        body = f'<table width="100%"><tr><td>{part % "one"}{filler}{part % "two"}</td></tr></table><p>The end</p>'
+        out = tmp_path / f"{height}.pdf"
+        path = tmp_path / "m.eml"
+        write_eml(make_message(html=body), path)
+        result = render.render_pdf(render.build_html(parse_eml(path)), out)
+        _, words = _words_off_page(out)
+        assert result.offpage == 0 and words.count("Farrightington") == 2 and words[-1] == "end"
+        assert "".join(words).count("x" * 20) >= 2
+    # If this fails after a WeasyPrint update, the bug may be fixed there.
+    assert "without floats" in caplog.text
+
+
+def test_a_message_that_takes_too_long_is_given_up(tmp_path, monkeypatch):
+    import signal
+    import time
+
+    def forever(html, out_path):
+        while True:
+            try:
+                time.sleep(0.01)
+            except Exception:  # a library that carries on after any error
+                pass
+
+    before = signal.getsignal(signal.SIGALRM)
+    monkeypatch.setattr(render, "render_pdf", forever)
+    monkeypatch.setattr(render, "TIME_LIMIT", 0.1)
+    with pytest.raises(RuntimeError, match="took over 0.1 seconds"):
+        render.render_limited("", tmp_path / "x.pdf")
+    assert signal.getsignal(signal.SIGALRM) == before and signal.getitimer(signal.ITIMER_REAL) == (0.0, 0.0)
+
+
+@needs_weasyprint
 def test_offpage_boxes_counts_clipped_text(tmp_path):
     # Straight to render_pdf, skipping parse.clean_html: 14 columns of words
     # that cannot break are wider than a Letter page whatever the CSS says.

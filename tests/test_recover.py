@@ -16,7 +16,7 @@ import pytest
 
 from pst2pdf import calpeople, cli, extract, organize, parse, recover, render, report
 
-from conftest import make_message, write_eml
+from conftest import PNG_BYTES, make_message, write_eml
 from pstfile import BINARY, DOUBLE, INT, ROOT, TEXT, TIME, PstFile, filetime
 from test_volumes import _options, fake_render, recorded_render  # noqa: F401 - fixtures
 
@@ -130,16 +130,55 @@ def test_what_cannot_be_shown_is_listed(tmp_path):
     inbox = pst.folder("Inbox")
     pst.item(inbox, "IPM.DistList", "Team")
     pst.item(inbox, "IPM.Task", "", body="", to="")
-    pst.item(inbox, "IPM.Custom", "Odd", files=[("x.txt", b"1")])  # libpff gives no access to this file
+    pst.item(inbox, "IPM.Custom", "Odd", files=[("x.txt", None)])  # only a link to the file
     mail = pst.item(inbox, "IPM.Note", "Has a task attached")
     result, models = _recovered(tmp_path, pst, written=[mail], attached=[mail])
     assert set(models) == {"Odd"} and result["checked"]
     assert [(r["type"], r["subject"], r["folder"], r["reason"]) for r in result["not_shown"]] == [
         ("Contact list", "Team", "Inbox", "contacts are not converted"),
         ("Task", "", "Inbox", "it holds no text or files"),
-        ("Outlook item (IPM.Custom)", "Odd", "Inbox", "1 attachment of this item could not be read"),
+        ("Outlook item (IPM.Custom)", "Odd", "Inbox", "attachment “x.txt”: the archive holds a link to it, not the file"),
         ("Message", "Has a task attached", "Inbox", "something attached to this message could not be extracted"),
     ]
+
+
+    # The last two have their page. Only something that belongs to them is missing.
+    assert [bool(r.get("problem")) for r in result["not_shown"]] == [False, False, True, True]
+
+
+@has_libpff
+@pytest.mark.parametrize("encoded", [False, True])
+def test_files_in_a_teams_message_are_recovered(tmp_path, encoded):
+    """libpff does not know the class and gives no access to its attachments,
+    so pictures pasted into a chat were only counted. That libpff reads the
+    encoded archive's text also proves the table pstfiles.py decodes with."""
+    pst = PstFile(encoded)
+    long = b"%PDF-1.4 " + bytes(range(256)) * 100  # several blocks
+    files = [("0-cus-d1-ab", PNG_BYTES), ("0-cus-d2-cd", long), ("rooms.csv", b"a,b"), ("0-cus-d3-ef", b"ID,Name"),
+             ("Plan.docx", None), (None, b"hi")]
+    pst.item(pst.folder("Inbox"), "IPM.SkypeTeams.Message", "Chat", files=files)
+    result, models = _recovered(tmp_path, pst)
+    assert "Body text" in models["Chat"].body_html
+    assert [(a.filename, a.content) for a in models["Chat"].attachments] == [
+        ("0-cus-d1-ab.png", PNG_BYTES), ("0-cus-d2-cd.pdf", long), ("rooms.csv", b"a,b"), ("0-cus-d3-ef.txt", b"ID,Name"),
+        ("attachment 6.txt", b"hi")]
+    (row,) = result["not_shown"]
+    assert row["shown"] and row["problem"] and row["reason"] == "attachment “Plan.docx”: the archive holds a link to it, not the file"
+
+
+@has_libpff
+def test_a_damaged_file_costs_only_itself(tmp_path, monkeypatch):
+    pst = PstFile()
+    pst.item(pst.folder("Inbox"), "IPM.Custom", "Odd", files=[("long.bin", b"x" * 20000), ("ok.txt", b"fine")])
+    path = pst.write(tmp_path / "a.pst")
+    data = path.read_bytes()
+    listing = struct.pack("<BBHI", 1, 1, 3, 20000)
+    assert data.count(listing) == 1
+    path.write_bytes(data.replace(listing, struct.pack("<BBHI", 1, 1, 3, 20001)))
+    monkeypatch.setattr(pst, "write", lambda _: path)
+    result, models = _recovered(tmp_path, pst)
+    assert [a.filename for a in models["Odd"].attachments] == ["ok.txt"]
+    assert [r["reason"] for r in result["not_shown"]] == ["attachment “long.bin”: it could not be read"]
 
 
 @has_libpff
@@ -227,19 +266,25 @@ def test_the_list_and_start_here_tell_the_whole_story(tmp_path, recorded_render,
     recover.report_path(tree).write_text(json.dumps({"checked": checked, "not_shown": [
         {"id": 1, "folder": "Tasks", "type": "Task", "subject": "=X()", "reason": "it holds no text or files"},
         {"id": 2, "folder": "People", "type": "Contact list", "subject": "Team", "contact": True, "reason": "contacts are not converted"},
+        *({"id": 3, "folder": "Chat", "type": "Teams message", "subject": "Hi", "shown": True, "problem": True,
+           "reason": f"attachment “{name}”: it could not be read"} for name in ("a", "b")),
     ]}))
     stats = cli.build_volumes(tree, tmp_path / "out", _options(), tmp_path / "work")
     assert (stats["messages_missing"], stats["skipped_non_mail"], stats["errors"]) == (1, 2, 0)
+    assert stats["messages_incomplete"] == 1  # one message, two files
     with (tmp_path / "out" / report.MESSAGE_LIST_NAME).open(encoding="utf-8-sig", newline="") as fh:
         rows = [(r["type"], r["subject"], r["folders"], r["status"]) for r in csv.DictReader(fh)]
     assert rows == [
         ("Message", "Mail", "Inbox", "In the volumes"),
+        ("Teams message", "Hi", "Chat", "In the volumes, but incomplete: attachment “a”: it could not be read"),
+        ("Teams message", "Hi", "Chat", "In the volumes, but incomplete: attachment “b”: it could not be read"),
         ("Task", "'=X()", "Tasks", "NOT IN THE VOLUMES: it holds no text or files"),
         ("Contact list", "Team", "People", "NOT IN THE VOLUMES: contacts are not converted"),
         ("Contact", "Bloggs, Jo", "Inbox", "NOT IN THE VOLUMES: contacts are not converted"),
     ]
     guide = " ".join(next(h for h in recorded_render if "What this run found" in h).split())
     assert "1 item is not in the volumes because it could not be read or shown." in guide
+    assert "1 item is in the volumes without something that was attached to it." in guide
     assert "2 contacts are not in the volumes." in guide
     assert ("could not check the archive for items it left out" in guide) == (not checked)
 
