@@ -654,9 +654,13 @@ def test_exceptions_reason_is_first_line_only(world):
 
 def test_exceptions_skip_containers_and_conversion_off(world):
     bundles, plan, opts = world
-    bundles[0].attachments[1].converted.status = "container"
+    conv = bundles[0].attachments[1].converted
+    conv.status, conv.reason = "container", ""
     assert report.list_exceptions(bundles, plan, opts) == []
-    bundles[0].attachments[1].converted.status = "placeholder"
+    conv.reason = "\n".join(f"{n}.txt: damaged, could not be read" for n in "abcde")  # files inside that could not be shown
+    (row,) = report.list_exceptions(bundles, plan, opts)
+    assert "a.txt: damaged" in row.reason and row.reason.endswith("and 2 more, listed on its page")
+    conv.status = "placeholder"
     assert report.list_exceptions(bundles, plan, sample_options(convert_attachments=False)) == []
 
 

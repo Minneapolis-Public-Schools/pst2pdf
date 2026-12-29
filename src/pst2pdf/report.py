@@ -77,6 +77,8 @@ class RunStats:
     native_bytes: int = 0  # --triage: their total size
     attachments_appendix: int = 0  # slots whose pages are in the appendix volumes (--appendix-over), a pointer page in their place
     appendix_items: int = 0  # distinct items in the appendix volumes
+    attachments_containers_partial: int = 0  # of those, zips with files inside that could not be shown
+    shortages: list[str] = field(default_factory=list)  # items the computer had too little memory or disk space for, described
     messages_missing: int = 0  # items that could not be read or shown; the message list has a row for each
     decisions_unmatched: list[str] = field(default_factory=list)  # --decisions: rows that matched no attachment, described
     decisions_undecided: list[str] = field(default_factory=list)  # survey and triage: rows with a note and no decision
@@ -892,6 +894,8 @@ def _counts(stats: RunStats, plan: Plan | None, options: Options) -> dict[str, A
         "attachments_containers": stats.attachments_containers,
         "attachments_appendix": stats.attachments_appendix,
         "appendix_items": stats.appendix_items,
+        "attachments_containers_partial": stats.attachments_containers_partial,
+        "shortages": list(stats.shortages or []),
         "messages_missing": stats.messages_missing,
         "archive_checked": stats.archive_checked,
         "decisions_unmatched": list(stats.decisions_unmatched or []),
@@ -917,6 +921,7 @@ def build_start_here_html(options: Options, stats: Any, plan: Plan | None) -> st
     counts = _counts(st, plan, options)
     exceptions_listed = (
         (counts["attachments_exceptions"] if options.convert_attachments else 0)
+        + counts["attachments_containers_partial"]
         + counts["attachments_withheld"]
         + counts["attachments_omitted"]
         + counts["render_failures"]
@@ -1034,7 +1039,8 @@ def list_exceptions(
     """Every attachment that got a placeholder instead of pages, and every
     message whose body could not be rendered at all, in seq order.
 
-    Zip containers (their files follow as attachments) are not exceptions.
+    A zip container (its files follow as attachments) is one only when a file
+    inside it could not be shown.
     When attachment conversion was turned off for the run, no attachment is
     an exception either: START HERE says so instead.
     """
@@ -1064,7 +1070,8 @@ def list_exceptions(
             )
         for e in b.attachments:
             status = e.converted.status if e.converted is not None else ""
-            if not (status == "withheld" or (status == "placeholder" and options.convert_attachments)):
+            partial = _missing_inside(e.converted) if status == "container" else ""
+            if not (partial or status == "withheld" or (status == "placeholder" and options.convert_attachments)):
                 continue
             rng = plan.attachment_ranges.get((b.seq, e.index)) if plan else None
             rows.append(
@@ -1075,7 +1082,7 @@ def list_exceptions(
                     size=e.size,
                     sha256=e.sha256,
                     content_type=e.content_type,
-                    reason=_first_line(e.converted.summary or e.converted.reason) or "unsupported file type",
+                    reason=partial or _first_line(e.converted.summary or e.converted.reason) or "unsupported file type",
                     bates=options.bates.label(rng.start) if rng else "",
                     volume=volume_name(plan, rng.start if rng else None),
                     date=b.model.date,
@@ -1085,6 +1092,15 @@ def list_exceptions(
                 )
             )
     return rows
+
+
+def _missing_inside(conv: ConvertedAttachment, limit: int = 3) -> str:
+    """What an expanded zip's exceptions row says of the files not shown."""
+    lines = [line.strip() for line in conv.reason.splitlines() if line.strip()]
+    if not lines:
+        return ""
+    more = f"; and {len(lines) - limit} more, listed on its page" if len(lines) > limit else ""
+    return "not everything inside this zip archive could be shown: " + "; ".join(lines[:limit]) + more
 
 
 def group_withheld(rows: list[ExceptionRow]) -> list[ExceptionRow]:

@@ -59,7 +59,9 @@ def expand(att: Attachment, max_entry_bytes: int) -> Expansion | None:
         return None
     try:
         zf = zipfile.ZipFile(io.BytesIO(att.content))
-    except (zipfile.BadZipFile, OSError, RuntimeError) as exc:
+    except MemoryError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - a damaged directory fails in many ways
         log.info("%s: not a readable zip (%s)", att.filename, exc)
         return None
     result = Expansion()
@@ -92,8 +94,14 @@ def expand(att: Attachment, max_entry_bytes: int) -> Expansion | None:
                 continue
             try:
                 data = zf.read(info)
-            except (RuntimeError, zipfile.BadZipFile, NotImplementedError, OSError) as exc:
+            except NotImplementedError as exc:
                 result.skipped.append(f"{name}: could not be read ({exc})")
+                continue
+            except MemoryError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - each compression method has errors of its own
+                log.info("%s: %s: %s", label, type(exc).__name__, exc)
+                result.skipped.append(f"{name}: damaged, could not be read")
                 continue
             if len(data) != info.file_size:
                 result.skipped.append(f"{name}: size mismatch, not trusted")

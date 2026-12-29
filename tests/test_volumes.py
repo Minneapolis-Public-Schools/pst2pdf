@@ -656,3 +656,27 @@ def test_calendar_copies_follow_the_message_dedup_flag(tmp_path, fake_render, de
     # Counted after dedup: START HERE says how many of the volumes' messages are calendar items.
     assert (stats["messages"], stats["calendar_items"], stats["duplicates_removed"]) == (items, items, removed)
     assert stats["messages_found"] == 3 and stats["calendar_without_people"] == 0
+
+
+def test_files_a_zip_could_not_give_are_listed(tmp_path, recorded_render):
+    """Partly damaged: its page, the exceptions table and START HERE name the
+    file. Wholly damaged: the zip is an exception, and nothing says that its
+    files follow."""
+    from test_archives import _damage, _zip
+
+    text = "".join(f"line {i * 7919}\n" for i in range(200))
+    partly = _damage(_zip([("good.txt", "fine"), ("bad.txt", text)]), b"bad.txt")
+    wholly = _damage(_zip([("lost.txt", text)]), b"lost.txt")
+    inbox = tmp_path / "extract" / "Inbox"
+    inbox.mkdir(parents=True)
+    write_eml(make_message(subject="Records", attachments=[("partly.zip", partly), ("wholly.zip", wholly)]), inbox / "1.eml")
+    stats = cli.build_volumes(tmp_path / "extract", tmp_path / "out", _options(convert_attachments=True), tmp_path / "work")
+    assert stats["errors"] == 0 and stats["attachments_containers"] == 1 and stats["attachments_exceptions"] == 1
+    table = next(h for h in reversed(recorded_render) if "Not everything inside this zip archive could be shown" in h)
+    assert "bad.txt: damaged, could not be read" in table
+    assert "None of the files inside this zip archive could be shown" in table
+    note = next(h for h in recorded_render if "wholly.zip" in h and "lost.txt: damaged" in h)
+    assert "follow as" not in note
+    assert "held files that could" in recorded_render[-1]
+    listed = (tmp_path / "out" / "Message list - DO NOT RELEASE.csv").read_text("utf-8-sig")
+    assert "its files follow, except: bad.txt: damaged" in listed

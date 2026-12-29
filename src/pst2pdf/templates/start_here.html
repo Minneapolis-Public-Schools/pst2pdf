@@ -94,6 +94,7 @@
     {%- endif %}
     {%- if counts.skipped_non_mail %} {{ counts.skipped_non_mail | thousands }} contact{{ " is" if counts.skipped_non_mail == 1 else "s are" }}
     not in the volumes. The message list names {{ "it" if counts.skipped_non_mail == 1 else "them" }}.{% endif %}</p>
+  {%- include "_shortage.html" %}
   {%- include "_unchecked.html" %}
   {%- include "_unmatched.html" %}
   <p class="found">Attachments: {{ counts.attachments | thousands }}.
@@ -105,6 +106,8 @@
       {%- if counts.appendix_items and counts.appendix_items != counts.attachments_appendix %} as {{ counts.appendix_items | thousands }} item{{ "" if counts.appendix_items == 1 else "s" }}, because identical copies appear there once{% endif %}.{% endif %}
       {%- if counts.attachments_containers %} {{ counts.attachments_containers | thousands }} {{ "was a zip archive whose files are" if counts.attachments_containers == 1 else "were zip archives whose files are" }}
       counted here as attachments of their own.{% endif %}
+      {%- if counts.attachments_containers_partial %} <strong>{{ counts.attachments_containers_partial | thousands }} of those zip archives held files that could
+      not be shown.</strong> The list behind the index names them.{% endif %}
       {%- if counts.attachments_crossref %} {{ counts.attachments_crossref | thousands }} {{ "was" if counts.attachments_crossref == 1 else "were" }} identical to an earlier
       one and {{ "is" if counts.attachments_crossref == 1 else "are" }} replaced by a note pointing to it.{% endif %}
       {%- if counts.attachments_exceptions %} {{ counts.attachments_exceptions | thousands }} could not be converted and {{ "is" if counts.attachments_exceptions == 1 else "are" }}

@@ -689,6 +689,8 @@ def _crop_images(writer) -> int:
                 value = value.get_object() if value is not None else None
                 if hasattr(value, "get_data"):
                     done = _blank_outside(value, shows, transparent=True) and done
+        except MemoryError:
+            raise
         except Exception as exc:  # noqa: BLE001 - a damaged picture must not lose the document
             log.debug("cropped picture: %s: %s", type(exc).__name__, exc)
             done = False

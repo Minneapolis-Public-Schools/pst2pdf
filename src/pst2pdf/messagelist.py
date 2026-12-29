@@ -73,6 +73,8 @@ def _attachment(entry: AttachmentEntry, bundle: MessageBundle, plan: Plan, optio
         what = f"not converted: {reason}"
     elif conv.status == "container":
         what = "zip archive, its files follow"
+        if conv.reason:
+            what += f", except: {_line('; '.join(conv.reason.splitlines()))}"
     else:
         what = ""
     return f"{text}: {what}" if what else text

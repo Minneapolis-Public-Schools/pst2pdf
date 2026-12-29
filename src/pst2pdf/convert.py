@@ -34,12 +34,13 @@ import threading
 import zipfile
 from collections.abc import Callable, Iterable
 from concurrent.futures import Future, ProcessPoolExecutor, ThreadPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
 from datetime import datetime
 from email.utils import parsedate_to_datetime
 from html import escape
 from pathlib import Path
 
-from . import confine, pdfclean, pdfnotes, presentation, spreadsheet, textpdf, worddoc
+from . import confine, pdfclean, pdfnotes, presentation, resources, spreadsheet, textpdf, worddoc
 from .model import Attachment, ConvertedAttachment, MessageModel, Options
 
 try:  # POSIX only, and imported here so the fork hook never has to (see below)
@@ -571,6 +572,7 @@ class Converter:
         self._render_lock = threading.Lock()
         self._render_pool: ProcessPoolExecutor | None = None
         self._render_pool_lock = threading.Lock()
+        self._alone = False  # one job at a time, each in a process of its own (retry)
         self._cache_lock = threading.Lock()
         self._cache: dict[str, Future[ConvertedAttachment]] = {}
         self.blocked_urls = 0  # remote resources refused while laying out HTML attachments
@@ -602,6 +604,19 @@ class Converter:
         futures = [self.submit(a) for a in attachments]
         return [f.result() for f in futures]
 
+    def retry(self, attachment: Attachment) -> ConvertedAttachment:
+        """Convert again a file there was too little memory or disk space for.
+        Only once every other conversion is done: this one then has the
+        computer to itself, and if it is killed nothing else is."""
+        self._alone = True
+        self._drop_render_pool(self._render_pool)
+        result = self._convert_uncached(attachment, attachment.sha256)
+        with self._cache_lock:
+            fut: Future[ConvertedAttachment] = Future()
+            fut.set_result(result)
+            self._cache[attachment.sha256] = fut
+        return result
+
     def close(self) -> None:
         self._pool.shutdown(wait=True)
         if self._render_pool is not None:
@@ -619,17 +634,32 @@ class Converter:
         if not self._pooled():
             with self._render_lock:
                 return fn(*args)
+        # Not fork: the parent is multi-threaded by now (converter
+        # threads, LibreOffice waits), and a forked child can inherit
+        # a lock some other thread held. forkserver forks from a clean
+        # single-threaded server.
+        method = "forkserver" if "forkserver" in multiprocessing.get_all_start_methods() else "spawn"
+        context = multiprocessing.get_context(method)
+        if self._alone:
+            return resources.alone(fn, *args, context=context)
         with self._render_pool_lock:
             if self._render_pool is None:
-                # Not fork: the parent is multi-threaded by now (converter
-                # threads, LibreOffice waits), and a forked child can inherit
-                # a lock some other thread held. forkserver forks from a clean
-                # single-threaded server.
-                method = "forkserver" if "forkserver" in multiprocessing.get_all_start_methods() else "spawn"
-                self._render_pool = ProcessPoolExecutor(
-                    max_workers=self.jobs, mp_context=multiprocessing.get_context(method)
-                )
-        return self._render_pool.submit(fn, *args).result()
+                self._render_pool = ProcessPoolExecutor(max_workers=self.jobs, mp_context=context)
+            pool = self._render_pool
+        try:
+            return pool.submit(fn, *args).result()
+        except BrokenProcessPool:
+            # A worker was killed, and every job the pool held failed with it.
+            # The next ones get a new pool, and these are done again (retry).
+            self._drop_render_pool(pool)
+            raise
+
+    def _drop_render_pool(self, pool: ProcessPoolExecutor | None) -> None:
+        with self._render_pool_lock:
+            if pool is None or self._render_pool is not pool:
+                return
+            self._render_pool = None
+        pool.shutdown(wait=False)
 
     def _weasyprint(self, html: str, out: Path, name: str = "") -> Path:
         from . import render
@@ -684,6 +714,10 @@ class Converter:
                 produced, method = produce(attachment, ext, tmp, method)
                 if produced != final:
                     shutil.move(str(produced), str(final))
+            except Exception as exc:  # asked before the finally below frees any space
+                if not resources.kind(exc) and resources.disk_is_full(self.work_dir):
+                    raise resources.Shortage(resources.DISK) from exc
+                raise
             finally:
                 shutil.rmtree(tmp, ignore_errors=True)
             pages = pdf_page_count(final)
@@ -701,6 +735,11 @@ class Converter:
             log.info("%s: placeholder: %s", name, str(exc).splitlines()[0])
             return ConvertedAttachment(attachment, "placeholder", "none", None, 0, str(exc))
         except Exception as exc:  # noqa: BLE001 - anything else becomes a placeholder
+            short = resources.kind(exc)
+            if short:
+                log.info("%s: ran out of %s: %s: %s", name, short, type(exc).__name__, exc)
+                (self.out_dir / f"{digest}.pdf").unlink(missing_ok=True)  # it can be half written
+                return ConvertedAttachment(attachment, "placeholder", "none", None, 0, resources.REASONS[short], shortage=short)
             log.warning("%s: conversion failed: %s: %s", name, type(exc).__name__, exc)
             reason = f"conversion failed ({type(exc).__name__}: {str(exc)[:200]})"
             return ConvertedAttachment(attachment, "placeholder", "none", None, 0, reason)
@@ -733,6 +772,8 @@ class Converter:
                 try:
                     note = self._layout(spreadsheet.review, clean, prepared.cells, prepared.notes)
                 except Exception as exc:  # noqa: BLE001 - the pages are fine, only unchecked
+                    if resources.kind(exc):
+                        raise
                     log.warning("%s: could not compare the pages with the workbook: %s: %s", att.filename, type(exc).__name__, exc)
                     note = spreadsheet.UNCHECKED
             if note:
@@ -833,6 +874,10 @@ class Converter:
             raise _Placeholder(f"conversion timed out after {self.options.attachment_timeout} s")
         code, stderr = result
         produced = out_dir / f"input.{to}"
+        if resources.disk_is_full(tmp):  # even with a file: it can be cut short
+            raise resources.Shortage(resources.DISK)
+        if code in (-signal.SIGKILL, 128 + signal.SIGKILL):  # not by the timeout, so by the kernel
+            raise resources.Shortage(resources.MEMORY)
         if code != 0 or not produced.is_file():
             tail = stderr.strip().splitlines()[-1] if stderr.strip() else f"exit status {code}"
             raise _Placeholder(f"LibreOffice could not convert this file ({tail[:160]})")
@@ -1022,7 +1067,7 @@ class Converter:
         try:
             with zipfile.ZipFile(io.BytesIO(content)) as zf:
                 infos = zf.infolist()
-        except zipfile.BadZipFile as exc:
+        except Exception as exc:  # noqa: BLE001 - a damaged directory fails in many ways
             raise _Placeholder(f"not a readable zip archive ({exc})") from exc
         total = sum(i.file_size for i in infos)
         if expanded:

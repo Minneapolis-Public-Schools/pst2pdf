@@ -373,6 +373,12 @@ main() {
         STATUS=${PIPESTATUS[0]}
     fi
 
+    # 137 is the kernel ending the whole container, so it could not say why.
+    if [ "$STATUS" -eq 137 ]; then
+        printf '%serror:%s the conversion was stopped, most likely because Docker ran out of memory.\n' "$RED" "$RESET" >&2
+        printf '       Give Docker more memory in its settings, or add --jobs 1, which needs less, and run again.\n' >&2
+    fi
+
     # --- wrap up --------------------------------------------------------------
     ELAPSED="$((SECONDS / 60))m $((SECONDS % 60))s"
     # The original attachments are unredacted. A triage run is all kept

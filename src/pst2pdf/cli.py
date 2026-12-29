@@ -21,7 +21,7 @@ from dataclasses import dataclass, replace
 from datetime import date, datetime
 from pathlib import Path
 
-from . import __version__, archives, assemble, build, decisions, extract, messagelist, natives, organize, parse, recover, render, report, searchreport, survey, wordlist
+from . import __version__, archives, assemble, build, decisions, extract, messagelist, natives, organize, parse, recover, render, report, resources, searchreport, survey, wordlist
 from . import calendar as icscal
 from .model import (
     AppendixItem,
@@ -72,6 +72,9 @@ class _SerialExecutor:
         except BaseException as exc:  # noqa: BLE001 - mirrored into the future
             fut.set_exception(exc)
         return fut
+
+    def shutdown(self) -> None:
+        pass
 
     def __enter__(self):
         return self
@@ -171,7 +174,7 @@ def _header_origin(entry: organize.Organized, seq: int, options: Options) -> dic
 
 
 def _render_fallback(
-    entry: organize.Organized, seq: int, out: Path, options: Options, stats: dict, offpage: bool = False
+    entry: organize.Organized, seq: int, out: Path, options: Options, stats: dict, offpage: bool = False, run=None
 ) -> bool:
     """Render a message whose real page failed: first as plain text under the
     same header, then as the header alone. A message never vanishes from the
@@ -179,11 +182,13 @@ def _render_fallback(
     page could not be written, which is counted as an error.
 
     *offpage* is for a page that rendered but left text outside the page:
-    the plain-text page then says so, and it is counted apart from failures."""
+    the plain-text page then says so, and it is counted apart from failures.
+    *run* is for a message the computer had too little memory for."""
+    run = run or (lambda fn, *args: fn(*args))
     for level in ("offpage" if offpage else "text", "header"):
         html = render.fallback_html(entry.model, level, **_header_origin(entry, seq, options))
         try:
-            result = render.render_pdf(html, out)
+            result = run(render.render_pdf, html, out)
         except Exception as exc:
             log.error("fallback (%s) for message %d also failed: %s", level, seq, exc)
             continue
@@ -215,14 +220,28 @@ def _render_messages(
     pending: dict[Future, _Pending] = {}
     max_pending = jobs * 2
 
-    def finish(fut: Future) -> None:
+    short: list[_Pending] = []  # the computer ran out of memory or disk space: done again at the end
+    run = resources.alone if jobs > 1 else (lambda fn, *args: fn(*args))
+
+    def page(seq: int) -> str:
+        entry = entries[seq - 1]
+        return render.build_html(entry.model, **_header_origin(entry, seq, options))
+
+    def finish(fut: Future, last: bool = False) -> None:
         job = pending.pop(fut)
         try:
             result = fut.result()
         except Exception as exc:
-            log.error("failed to render message %d: %s", job.seq, exc)
-            # Fallbacks are rare, so they render inline in the parent.
-            if not _render_fallback(entries[job.seq - 1], job.seq, job.out, options, stats):
+            shortage = resources.kind(exc)
+            if shortage and not last:
+                short.append(job)
+                return
+            if shortage:
+                _note_shortage(stats, shortage, job.seq, entries[job.seq - 1].model)
+            log.error("failed to render message %d: %s", job.seq, exc or type(exc).__name__)
+            # Fallbacks are rare, so they render inline in the parent, except
+            # where the parent could be killed for the memory they take.
+            if not _render_fallback(entries[job.seq - 1], job.seq, job.out, options, stats, run=run if shortage else None):
                 stats["errors"] += 1
                 return
         else:
@@ -236,18 +255,44 @@ def _render_messages(
             log.info("wrote message %d", job.seq)
         done[job.seq] = job.out
 
-    with make_executor(jobs) as pool:
-        for seq, entry in enumerate(entries, start=1):
-            html = render.build_html(entry.model, **_header_origin(entry, seq, options))
+    pool = make_executor(jobs)
+    try:
+        for seq in range(1, len(entries) + 1):
+            html = page(seq)
             out = out_dir / f"{seq:05d}.pdf"
-            fut = pool.submit(render.render_pdf, html, out)
+            try:
+                fut = pool.submit(render.render_pdf, html, out)
+            except BrokenProcessPool:  # a worker was killed: what it held is in *short* or on its way there
+                pool.shutdown()
+                pool = make_executor(jobs)
+                fut = pool.submit(render.render_pdf, html, out)
             pending[fut] = _Pending(seq, out)
             if len(pending) >= max_pending:
                 for f in wait(pending, return_when=FIRST_COMPLETED)[0]:
                     finish(f)
         for f in wait(pending, return_when=ALL_COMPLETED)[0]:
             finish(f)
+    finally:
+        pool.shutdown()
+    for job in short:  # one at a time, with nothing else running
+        fut = Future()
+        try:
+            fut.set_result(run(render.render_pdf, page(job.seq), job.out))
+        except Exception as exc:
+            fut.set_exception(exc)
+        pending[fut] = job
+        finish(fut, last=True)
     return done
+
+
+def _note_shortage(stats: dict, kind: str, seq: int, model: MessageModel, filename: str = "") -> None:
+    """The run goes on, so that the hours before are not lost, but it ends
+    with an error and START HERE says that it is not complete."""
+    what = f"“{filename}”, attached to message {seq}" if filename else f"message {seq}, shown without its layout"
+    line = f"{what} ({model.subject or 'no subject'}): out of {'disk space' if kind == resources.DISK else 'memory'}"
+    stats["shortages"].append(line)
+    stats["errors"] += 1
+    log.error("%s", line)
 
 
 def _apply_decisions(entries, options: Options, stats: dict) -> dict[str, decisions.Withheld | decisions.Omitted]:
@@ -301,7 +346,7 @@ def _apply_decisions(entries, options: Options, stats: dict) -> dict[str, decisi
 
 def _withheld_result(att, why: decisions.Withheld | decisions.Omitted, options: Options) -> ConvertedAttachment:
     return ConvertedAttachment(
-        att, "withheld", "none", None, 0, why.reason(options.withheld_by), why.summary(), why.rule.decision
+        att, "withheld", "none", None, 0, why.reason(options.withheld_by), why.summary(), decision=why.rule.decision
     )
 
 
@@ -353,14 +398,32 @@ def _convert_attachments(
                     futures[att.sha256] = converter.submit(att)
         for digest, fut in futures.items():
             results[digest] = fut.result()
+        again = [r.attachment for r in results.values() if r.shortage]
+        if again:
+            stage(f"Converting again {len(again):,} attachment{'' if len(again) == 1 else 's'} the computer ran out of memory or disk space for")
+        for att in again:
+            results[att.sha256] = converter.retry(att)
+        if stats is not None:
+            _note_short_attachments(entries, results, stats)
         if stats is not None:
             stats["blocked_urls"] += converter.blocked_urls
     return results
 
 
+def _note_short_attachments(entries, results: dict[str, ConvertedAttachment], stats: dict) -> None:
+    """One line per file, with the first message that carried it."""
+    seen = set()
+    for seq, entry in enumerate(entries, start=1):
+        for att in entry.model.attachments:
+            if results[att.sha256].shortage and att.sha256 not in seen:
+                seen.add(att.sha256)
+                _note_shortage(stats, results[att.sha256].shortage, seq, entry.model, att.filename or "no name")
+
+
 def _expand_zips(entries, options: Options) -> dict[int, dict[str, str]]:
     """Expand zip attachments in place. Returns, per seq, the zip filenames
-    that gained entries mapped to the notes about what was skipped inside."""
+    that gained entries or lost any, mapped to the notes about what was
+    skipped inside."""
     containers: dict[int, dict[str, str]] = {}
     for seq, entry in enumerate(entries, start=1):
         if not any(archives.looks_like_zip(a) for a in entry.model.attachments):
@@ -373,14 +436,16 @@ def _expand_zips(entries, options: Options) -> dict[int, dict[str, str]]:
             log.warning("%s: %s", zip_name, "; ".join(skipped))
         after = [a.filename for a in entry.model.attachments]
         for name in before:
-            if any(a.startswith(name + "/") for a in after):
+            if name in notes or any(a.startswith(name + "/") for a in after):
                 containers.setdefault(seq, {})[name] = "\n".join(notes.get(name, []))
     return containers
 
 
-def _mark_containers(bundles: list[MessageBundle], containers: dict[int, dict[str, str]]) -> None:
+def _mark_containers(bundles: list[MessageBundle], containers: dict[int, dict[str, str]], options: Options) -> None:
     """A zip that was expanded is a container, not a conversion failure: its
-    cover sheet says where its files are, and it is not an exception."""
+    cover sheet says where its files are, and it is an exception only when
+    some file inside could not be shown. One that gave no file at all stays a
+    placeholder, which then says why."""
     for bundle in bundles:
         names = containers.get(bundle.seq)
         if not names:
@@ -388,6 +453,12 @@ def _mark_containers(bundles: list[MessageBundle], containers: dict[int, dict[st
         for entry in bundle.attachments:
             if entry.converted is not None and entry.converted.status == "withheld":
                 continue  # its note says why; "its files follow" would be untrue
+            if entry.filename in names and not report.container_children(entry, bundle):
+                if entry.converted is not None and entry.converted.status == "placeholder" and options.convert_attachments:
+                    entry.converted = replace(
+                        entry.converted, reason="none of the files inside this zip archive could be shown\n" + names[entry.filename]
+                    )
+                continue
             if entry.filename in names and entry.converted is not None and entry.duplicate_of is None:
                 entry.converted = replace(
                     entry.converted, status="container", pdf_path=None, page_count=0, reason=names[entry.filename]
@@ -694,13 +765,14 @@ def build_volumes(extract_root: Path, output_dir: Path, options: Options, work: 
         "messages_found", "messages", "duplicates_removed", "calendar_items", "calendar_without_people",
         "messages_with_images", "attachments", "attachments_converted",
         "attachments_crossref", "attachments_exceptions", "attachments_withheld", "attachments_omitted",
-        "attachments_containers", "attachments_native",
+        "attachments_containers", "attachments_containers_partial", "attachments_native",
         "skipped_non_mail", "rtf_fallbacks", "render_fallbacks", "offpage_fallbacks", "offpage_text",
         "blocked_urls", "errors",
     ):
         stats[key] = 0
     render.offpage_count = 0
     stats["render_failures"] = []
+    stats["shortages"] = []
     stats["started"] = datetime.now().astimezone()
 
     stage("Reading messages")
@@ -731,7 +803,7 @@ def build_volumes(extract_root: Path, output_dir: Path, options: Options, work: 
     bundles = _build_bundles(entries, message_pdfs, converted, options, outcome.slots if outcome else None)
     stats["messages_missing"] = len(entries) - len(bundles) + len(stats["unread"]) + len(stats["not_shown"])
     appendix = _assign_appendix(bundles, converted, options)
-    _mark_containers(bundles, containers)
+    _mark_containers(bundles, containers, options)
     files = natives.assign_ids(bundles) if options.triage else []
     # Same rule as the index's Pict. column (embedded images or an image attachment).
     stats["messages_with_images"] = sum(1 for b in bundles if report.has_picture(b))
@@ -745,6 +817,7 @@ def build_volumes(extract_root: Path, output_dir: Path, options: Options, work: 
                 stats["attachments_crossref"] += 1
             elif status == "container":
                 stats["attachments_containers"] += 1
+                stats["attachments_containers_partial"] += bool(entry.converted.reason)
             elif status == "withheld":
                 stats["attachments_omitted" if entry.converted.decision == "omit" else "attachments_withheld"] += 1
             elif status == "native":
@@ -1203,10 +1276,16 @@ def main(argv: list[str] | None = None) -> int:
     except decisions.Unmatched as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
-    except BrokenProcessPool:
+    except Exception as exc:
+        short = resources.kind(exc)
+        if not short:
+            raise
+        log.debug("out of %s", short, exc_info=True)
         print(
-            "error: a PDF render worker process died unexpectedly; "
-            "retry with --jobs 1 to isolate the offending message",
+            "error: the disk is full, so this output is not complete. Free some space and run again"
+            if short == resources.DISK
+            else "error: the computer ran out of memory, so this output is not complete. Give Docker more memory, "
+            "or use --jobs 1, which needs less, and run again",
             file=sys.stderr,
         )
         return 2
@@ -1225,6 +1304,13 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Decision rows with a note but no decision: {len(stats['decisions_undecided']):,}")
         for line in stats["decisions_undecided"]:
             print(f"  {line}")
+    if stats.get("shortages"):
+        print(f"NOT COMPLETE: the computer ran out of memory or disk space on {len(stats['shortages']):,} item{'' if len(stats['shortages']) == 1 else 's'}. "
+              "Free some disk space or give Docker more memory, and run again:")
+        for line in stats["shortages"]:
+            print(f"  {line}")
+    if stats.get("attachments_containers_partial"):
+        print(f"Zip archives with files that could not be shown: {stats['attachments_containers_partial']:,}")
     if stats.get("messages_missing"):
         print(f"Items not in the volumes: {stats['messages_missing']:,}")
     if not stats.get("archive_checked", True):

@@ -408,6 +408,16 @@ output/
   comments, with who wrote them and when, hidden notes, redaction boxes that
   were never applied, and the names of files attached to the PDF. Those files
   are not included, so ask for the original if one matters.
+* **A damaged zip file never stops the run.** The files that can be read are
+  converted, and the rest are named on the zip’s own page, in the exceptions
+  table and in the message list, as password-protected ones are.
+* **Running out of memory or disk space is reported as that,** not as a bad
+  file. What failed is tried again by itself once everything else is done. If
+  it still does not fit, the volumes are written with a note in its place,
+  START HERE says in bold that the run is not complete and names the item, and
+  the run ends with an error, so `--zip` makes no zip. Do not release that
+  output. Free some disk space or give Docker more memory in its settings, and
+  run again. `--jobs 1` needs less memory and takes longer.
 * **Attachments without a name** are kept and called “Unnamed attachment”,
   with an extension that fits what they hold. They used to be left out.
 * **Attachments without pages of their own** get a one-page note in their

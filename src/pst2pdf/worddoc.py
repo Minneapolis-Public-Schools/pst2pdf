@@ -364,6 +364,8 @@ def prepare(content: bytes) -> Document | None:
     on the page."""
     try:
         return _prepare(content)
+    except MemoryError:
+        raise
     except Exception:  # noqa: BLE001 - malformed in any of a hundred ways
         return None
 

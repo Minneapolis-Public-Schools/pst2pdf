@@ -164,7 +164,7 @@ def measure(
                 options.convert_attachments
                 and entry.duplicate_of is None
                 and conv is not None
-                and conv.status == "placeholder"
+                and (conv.status == "placeholder" or (conv.status == "container" and conv.reason))
             ):
                 exceptions += 1
             size = sizes.get(entry.sha256)
@@ -504,7 +504,7 @@ def build_survey_html(options: Options, budget: PageBudget, stats: Any = None) -
         dedup_attachments=options.dedup_attachments,
         convert_attachments=options.convert_attachments,
         settings=_settings(options),
-        counts={"archive_checked": get("archive_checked", True), "decisions_unmatched": get("decisions_unmatched", []), "decisions_undecided": get("decisions_undecided", [])},
+        counts={"shortages": get("shortages", []), "archive_checked": get("archive_checked", True), "decisions_unmatched": get("decisions_unmatched", []), "decisions_undecided": get("decisions_undecided", [])},
         csv_name=SURVEY_CSV_NAME,
         search=searchreport.context(options.search_report),
     )

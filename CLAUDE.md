@@ -237,6 +237,13 @@ communicating only through the dataclasses in `model.py`:
    **pdfnotes.py** lists the rest (note text, hidden notes, unapplied redaction
    boxes, names of attached files) on an added page. Highlights are drawn with
    Multiply: an opaque one covered the words.
+   A worker killed for memory breaks its pool and fails every job in it, so
+   12 tiny files once became “could not be converted” with 2 huge ones.
+   **resources.py** recognizes a shortage of memory or disk space, and those
+   jobs run again alone at the end (`Converter.retry`, and `_render_messages`
+   for messages). What still fails is an error and START HERE says the run is
+   not complete. An `except Exception` around work that can run short must let
+   `resources.kind(exc)` errors through, `MemoryError` above all.
 6. **report.py + wordlist.py** — placeholders, cross-references, zip-contents
    sheets, the index, the exceptions table (front matter behind the index),
    START HERE, the DO NOT RELEASE pre-mark file, manifest.json, and the word
@@ -465,6 +472,7 @@ pst2pdf/
 │   ├── render.py  templates/
 │   ├── confine.py        # keeps LibreOffice to its own files (Landlock)
 │   ├── pdfnotes.py       # notes, stamps and attached files of a PDF someone sent
+│   ├── resources.py      # out of memory or disk space, told apart from a bad file
 │   ├── build.py          # which commit, image and package versions made the output
 │   ├── pdfclean.py       # hidden data and cropped-off picture parts, out of converted PDFs
 │   ├── messagelist.py    # the message list CSV

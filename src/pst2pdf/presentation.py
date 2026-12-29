@@ -155,6 +155,8 @@ def read(content: bytes) -> list[Slide] | None:
     caller must say so on the page."""
     try:
         return _read(content)
+    except MemoryError:
+        raise
     except Exception:  # noqa: BLE001 - malformed in any of a hundred ways
         return None
 

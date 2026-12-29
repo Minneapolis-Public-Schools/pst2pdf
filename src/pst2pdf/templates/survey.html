@@ -76,7 +76,7 @@
   {%- if attachment_exceptions or render_failures %}
   <p class="note">
     {%- if attachment_exceptions %}{{ attachment_exceptions | thousands }} attachment{{ " could" if attachment_exceptions == 1 else "s could" }}
-    not be converted. Each would appear as a one-page note giving the reason and would be listed behind the index.{% endif %}
+    not be converted, or not completely. Each would appear as a one-page note giving the reason and would be listed behind the index.{% endif %}
     {%- if render_failures %} {{ render_failures | thousands }} message{{ " could" if render_failures == 1 else "s could" }} only be shown as a header.{% endif %}</p>
   {%- endif %}
 
@@ -144,6 +144,7 @@
 
   {%- include "_search.html" %}
 
+  {%- include "_shortage.html" %}
   {%- include "_unchecked.html" %}
   {%- include "_unmatched.html" %}
   <h2>How this was counted</h2>

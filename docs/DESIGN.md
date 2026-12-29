@@ -354,6 +354,18 @@ Letter size, the same font as messages, `font-variant-ligatures: none`,
   before extraction, which fails if the file’s size or time changed meanwhile.
   `_source.html` prints it on START HERE and the survey, and the manifest has
   a `source` block. It never goes in a volume.
+* `resources.py` tells a shortage from a bad file: `kind(exc)` is `memory`
+  (a killed worker breaks its whole pool, `MemoryError`), `disk` (`ENOSPC`,
+  or any failure with under 32 MB free) or empty. The converter returns such a
+  file as a placeholder with `shortage` set, and `_convert_attachments` calls
+  `Converter.retry` for each once the others are done: one at a time, each
+  layout in a process of its own. `_render_messages` does the same for message
+  pages. What fails again goes in `stats["shortages"]`, counts as an error
+  (exit status 1) and is printed by `_shortage.html`. A shortage anywhere else
+  ends the run with status 2.
+* A zip with files that could not be read keeps status `container` and its
+  notes in `reason`, which gives it a row in the exceptions table. One that
+  gave no file at all stays a placeholder.
 * `build.describe()` is the manifest’s `build` block, and `_build.html` prints
   its version, commit, code hash and image ID on START HERE and the survey.
   The code hash is worked out from the running package. The commit and image

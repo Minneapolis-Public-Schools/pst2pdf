@@ -980,6 +980,8 @@ def prepare(content: bytes, name: str = "") -> Prepared | None:
     not one this can read, and the caller must say so on the page."""
     try:
         return _prepare(content, name)
+    except MemoryError:
+        raise
     except Exception:  # noqa: BLE001 - malformed in any of a hundred ways
         return None
 
