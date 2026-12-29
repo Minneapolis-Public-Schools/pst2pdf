@@ -15,7 +15,7 @@ from reportlab.pdfgen import canvas
 from pst2pdf import cli, render
 from pst2pdf.model import BatesSpec, Options
 
-from conftest import add_headers, make_message, write_eml
+from conftest import make_ics, add_headers, make_message, write_eml
 
 
 def _fake_render_pdf(html: str, out_path: Path) -> render.Rendered:
@@ -181,7 +181,7 @@ def test_dates_are_converted_to_the_local_zone(tmp_path, fake_render, monkeypatc
     try:
         extract_root = tmp_path / "extract"
         _tree(extract_root)
-        stats = {"calendar_items": 0, "skipped_non_mail": 0, "errors": 0}
+        stats = {"calendar_items": 0, "calendar_without_people": 0, "skipped_non_mail": 0, "errors": 0}
         models = cli.parse_tree(extract_root, stats)
         dated = [m for m in models if m.date is not None]
         assert dated and all(m.date.strftime("%Z") in ("CDT", "CST") for m in dated)
@@ -618,3 +618,16 @@ def test_separate_was_removed(tmp_path, capsys):
     assert exc.value.code == 2
     err = capsys.readouterr().err
     assert "--separate was removed" in err and "--triage" in err
+
+
+@pytest.mark.parametrize("dedup, items, removed", [(True, 1, 2), (False, 3, 0)])
+def test_calendar_copies_follow_the_message_dedup_flag(tmp_path, fake_render, dedup, items, removed):
+    extract_root = tmp_path / "extract"
+    for n, mailbox in enumerate(("Alice", "Bob", "Carol"), start=1):
+        folder = extract_root / mailbox
+        folder.mkdir(parents=True)
+        (folder / "1.ics").write_bytes(make_ics(uid=f"0x{n}4"))
+    stats = cli.build_volumes(extract_root, tmp_path / "out", _options(dedup_messages=dedup), tmp_path / "work")
+    # Counted after dedup: START HERE says how many of the volumes' messages are calendar items.
+    assert (stats["messages"], stats["calendar_items"], stats["duplicates_removed"]) == (items, items, removed)
+    assert stats["messages_found"] == 3 and stats["calendar_without_people"] == 0

@@ -13,6 +13,7 @@ request, with 1,000 pages per volume. Native attachment files excluded by defaul
 
 ```
 extract.py   .pst ──readpst──▶ work/<folders>/*.eml, *.ics
+calpeople.py .pst ──libpff──▶ ORGANIZER and ATTENDEE lines added to those .ics files
 parse.py     .eml/.ics ──▶ MessageModel          (calendar.py for .ics)
 organize.py  [MessageModel] ──▶ deduped, threaded, ordered [(seq, model, folders, thread_id)]
 render.py    MessageModel ──▶ message PDF        (parallel, unchanged mechanism)
@@ -137,6 +138,15 @@ With `--survey`:
     true when any `<img>` remains.
 * `content_hash`: sha256 over `date|from|to|subject|sha256(body_html)`.
 
+### calpeople.py
+
+* `add_people(pst_path, tree) -> None`, called by `extract.extract_pst` after
+  readpst. Adds the organizer and attendees readpst leaves out to every .ics
+  file under *tree*, required attendees first, the organizer not repeated.
+  Never raises. A file whose item cannot be identified exactly is unchanged.
+  `cli.parse_tree` counts calendar items with nobody on them in
+  `stats["calendar_without_people"]`, which START HERE reports.
+
 ### calendar.py
 
 * `parse_ics(path, folder="") -> MessageModel` with `kind="calendar"`.
@@ -155,6 +165,10 @@ With `--survey`:
   folder in `folders`. Carry `bcc_addrs` from any duplicate onto the kept copy
   (`parse.merge_bcc`): only the sender’s copy records them, and an Inbox copy
   sorts before Sent Items.
+  A calendar item’s key is instead everything its page shows, compared
+  exactly (subject, start, organizer, attendees in any order, body with end
+  time and place, attachments), because readpst’s UID differs in every copy.
+  One that could not be read is never a duplicate.
 * Threading: union-find over `message_id`, `in_reply_to`, `references`. Then
   merge groups whose Outlook `Thread-Index` shares the first 22 base64
   characters. Then merge groups whose normalized subject (strip `re:`, `fw:`,

@@ -62,7 +62,7 @@ ending it. Override the entrypoint to run the test suite
 conversion. The Dockerfile’s `pst2pdf.image-revision` label (1: tini, 2: the
 CJK font, 3: the emoji font, 4: a font cache that stays valid, 5: stable
 readpst meeting .ics attachments, 6: `--triage`, 7: `--withheld-by` and the
-`DOC-` prefix, 8: `--search-report`) is compared with the image’s, and the wrapper rebuilds any older
+`DOC-` prefix, 8: `--search-report`, 9: libpff) is compared with the image’s, and the wrapper rebuilds any older
 image. Bump it whenever an existing image must not be reused. The wrapper
 also labels every image it builds with `pst2pdf.source`, a fingerprint of
 `src/` (bytecode aside), the Dockerfile and `pyproject.toml`
@@ -93,6 +93,18 @@ communicating only through the dataclasses in `model.py`:
    readpst’s only serial mode. Any `-j N` with N ≥ 1, `-j 1` included, still
    forks a child per folder, and the children race on output numbering and
    silently drop messages.
+   readpst writes no `ORGANIZER` or `ATTENDEE` for a calendar item, though
+   the archive has both, so **calpeople.py** then reads them with libpff
+   (`pypff`) and adds the lines to each .ics file, before anything parses
+   it. The match is exact: readpst’s `UID` is the ID of a block belonging
+   to the item (its data block, its recipient table, or an attachment), and
+   `_block_owners` reads the .pst’s own indexes to say which item owns it.
+   Creation and modification times were tried and do not identify an item.
+   Subject or start time must agree too, and an item in doubt gets no
+   people. It runs in a process of its own with a time limit, since libpff
+   is C code reading an untrusted file: a crash costs the names, never the
+   run, and START HERE counts the items left without any. OST-style 4K-page
+   files (format 36) are not supported and only log a warning.
 2. **parse.py / calendar.py** — `.eml` and `.ics` into `MessageModel`. Parse
    also applies the body hygiene: hrefs become visible text, alt/title
    attributes and script/style/iframe/form elements are removed, so nothing
@@ -115,7 +127,9 @@ communicating only through the dataclasses in `model.py`:
    rewrites the bytes rather than hashing around `DTSTAMP`, so every
    sha256 in the index, survey and manifest is the sha256 of the native
    file, and two extractions of one archive give identical attachments.
-3. **organize.py** — dedup by Message-ID (content hash fallback), threading
+3. **organize.py** — dedup by Message-ID (content hash fallback; calendar
+   items by an exact match of everything their page shows, since readpst’s
+   UID differs in every copy and mailboxes’ copies can disagree), threading
    by References/In-Reply-To, Outlook Thread-Index, and subject plus shared
    participant, then ordering (`thread`, `chrono`, `folder`).
 4. **render.py + templates/** — Jinja2 + WeasyPrint. `_base.html` forces one
@@ -352,7 +366,7 @@ was removed. It is an error that points at `--triage`.
 ```
 pst2pdf/
 ├── Dockerfile            # python:3.12-slim-bookworm + pst-utils + WeasyPrint libs + LibreOffice (nogui) + Noto Sans CJK + Noto Color Emoji
-├── pyproject.toml        # hatchling; jinja2, weasyprint, pypdf, pdfplumber, reportlab, Pillow, extract-msg, icalendar
+├── pyproject.toml        # hatchling; jinja2, weasyprint, pypdf, pdfplumber, reportlab, Pillow, extract-msg, icalendar, libpff-python
 ├── pst2pdf.sh            # wrapper
 ├── PRIVACY.md            # what the tool does with data, and how that is enforced
 ├── SECURITY.md           # how to report a vulnerability, what counts
@@ -362,6 +376,7 @@ pst2pdf/
 │   ├── cli.py            # flags, build_volumes
 │   ├── model.py          # shared dataclasses and Options
 │   ├── extract.py  parse.py  calendar.py  organize.py
+│   ├── calpeople.py      # organizers and attendees, which readpst leaves out of .ics files
 │   ├── render.py  templates/
 │   ├── convert.py  report.py  wordlist.py  assemble.py  premark.py
 │   ├── survey.py         # page budget: START HERE’s largest attachments, --survey

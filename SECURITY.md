@@ -45,7 +45,7 @@ released, you are welcome to be credited in its notes.
 
 ## What does not
 
-* **Vulnerabilities in LibreOffice, readpst, WeasyPrint, Debian or Python
+* **Vulnerabilities in LibreOffice, readpst, libpff, WeasyPrint, Debian or Python
   libraries** belong to those projects. Please report them there, and let
   us know if the image needs to pick up a fix.
 * **The Docker runtime and the host operating system.**
@@ -60,6 +60,9 @@ released, you are welcome to be credited in its notes.
   escalation, a process limit and your own user account. The archive and any
   terms, decisions or search report file are mounted read-only (from a
   report folder, only its Summary CSV).
+* The organizers and attendees of calendar items are read by a second .pst
+  library, libpff, in a process of its own that is stopped after 15 minutes.
+  If it fails, the run goes on and START HERE counts the items without them.
 * LibreOffice runs headless with a fresh profile for every file, with macros
   disabled, and is stopped after 120 seconds.
 * An attachment over 100 MB is not converted, and one that converts to more

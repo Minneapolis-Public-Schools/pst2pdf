@@ -66,7 +66,7 @@ Layout:
                          Ignores --terms, --patterns and --keep-natives
 
 Content:
-      --no-dedup-messages     Keep every copy of a duplicated message
+      --no-dedup-messages     Keep every copy of a duplicated message or calendar item
       --no-dedup-attachments  Repeat identical attachments in full instead of cross-referencing
       --no-convert-attachments  Do not convert attachments to PDF pages (one naming page each)
       --keep-natives          Also write the original attachment files to a separate folder
@@ -260,8 +260,9 @@ main() {
     # changes on every extraction, so a triage decision matches nothing in
     # the production run), revision 6 the --triage run (an older image
     # refuses the flag), revision 7 --withheld-by and the DOC- Bates prefix
-    # (the same), revision 8 --search-report (the same). Images from before
-    # the label have none, which reads as 0.
+    # (the same), revision 8 --search-report (the same), revision 9 libpff
+    # (without it calendar items show no organizer or attendees). Images from
+    # before the label have none, which reads as 0.
     SOURCE=$(source_fingerprint)
     UPDATED=0
     IMAGE_REVISION=$(sed -n 's/^LABEL pst2pdf.image-revision="\([0-9]*\)".*/\1/p' "$SCRIPT_DIR/Dockerfile")

@@ -61,7 +61,8 @@ class RunStats:
     messages_found: int = 0  # mail + calendar items parsed from the archive
     messages: int = 0  # in the volumes, after dedup
     duplicates_removed: int = 0  # messages found in more than one folder and shown once
-    calendar_items: int = 0
+    calendar_items: int = 0  # in the volumes, after dedup
+    calendar_without_people: int = 0  # neither organizer nor attendees could be read from the archive
     messages_with_images: int = 0
     attachments: int = 0  # attachment slots across all messages in the volumes
     attachments_converted: int = 0  # pages produced (includes re-saved PDFs)
@@ -874,6 +875,7 @@ def _counts(stats: RunStats, plan: Plan | None, options: Options) -> dict[str, A
         "messages_found": stats.messages_found,
         "duplicates_removed": stats.duplicates_removed,
         "calendar_items": stats.calendar_items,
+        "calendar_without_people": stats.calendar_without_people,
         "messages_with_images": stats.messages_with_images,
         "attachments": stats.attachments,
         "attachments_converted": stats.attachments_converted,
