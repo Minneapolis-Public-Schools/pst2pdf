@@ -880,6 +880,7 @@ def build_volumes(extract_root: Path, output_dir: Path, options: Options, work: 
         if options.keep_natives:
             natives.write_kept(bundles, output_dir)
     stats["finished"] = datetime.now().astimezone()
+    stats["uncleaned"] = report.describe_flaws(bundles, plan, options)
     report.write_start_here(output_dir, options, stats, plan, files)
     stats["offpage_text"] = render.offpage_count
     stats["manifest"] = str(
@@ -940,6 +941,7 @@ def _finish_survey(
     plan = _survey_plan(bundles, options, work, stats, appendix)
     budget = survey.measure(bundles, options, plan, render_failures=len(stats["render_failures"]))
     stats["page_budget"] = budget
+    stats["uncleaned"] = report.describe_flaws(bundles, None, options)
 
     stage("Writing the attachment survey")
     stats["finished"] = datetime.now().astimezone()
@@ -1109,7 +1111,7 @@ def _print_volume_summary(stats: dict) -> None:
     if stats.get("offpage_fallbacks"):
         print(f"Messages shown unformatted because their layout put text outside the page: {stats['offpage_fallbacks']}")
     if stats.get("offpage_text"):
-        print(f"Pages still carrying text or images outside the page edge: {stats['offpage_text']} (the -v log names them)")
+        print(f"Pages still carrying text or images outside the page edge: {stats['offpage_text']} (attachments are named below, other pages in the -v log)")
     cov = stats.get("coverage")
     if cov is not None:
         print(f"Redaction marks added: {cov.total}")
@@ -1308,6 +1310,10 @@ def main(argv: list[str] | None = None) -> int:
         print(f"NOT COMPLETE: the computer ran out of memory or disk space on {len(stats['shortages']):,} item{'' if len(stats['shortages']) == 1 else 's'}. "
               "Free some disk space or give Docker more memory, and run again:")
         for line in stats["shortages"]:
+            print(f"  {line}")
+    if stats.get("uncleaned"):
+        print(f"Attachments whose pages may hold something nobody can see: {len(stats['uncleaned']):,}. Check them before release:")
+        for line in stats["uncleaned"]:
             print(f"  {line}")
     if stats.get("attachments_containers_partial"):
         print(f"Zip archives with files that could not be shown: {stats['attachments_containers_partial']:,}")

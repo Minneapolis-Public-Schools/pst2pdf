@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+import io
 import os
 import shutil
+import struct
+import zipfile
+from datetime import date
 
+import olefile
 import pytest
-from deckfile import deck
+from deckfile import deck, shape
 
 from pst2pdf import convert, presentation
 from pst2pdf.convert import Converter
@@ -82,3 +87,89 @@ def test_real_decks_show_everything(tmp_path, ext):
     assert res.page_count == 4 and all(s in pages for s in ("SLIDEONE", "SLIDEHIDDEN", "SLIDETHREE"))
     assert "NOTE" not in pages and "slides, but" not in added
     assert all(s in added for s in ("one: slide 2", "NOTEONE say this quietly", "NOTEHIDDEN", "Ann Lee", "COMMENTONE"))
+
+
+def _dated(where: str, saved: str = "3/3/2019") -> bytes:
+    """Three slides. The second has an automatic date in a text box or its
+    footer, or the master shows one on all of them."""
+    field = f'<a:fld id="{{B5D1C2A0-0000-4000-8000-000000000001}}" type="datetime1"><a:rPr lang="en-US"/><a:pPr/><a:t>{saved}</a:t></a:fld>'
+    ph = '<p:ph type="dt" sz="half" idx="10"/>' if where == "footer" else ""
+    box = shape("DATE", ph, 9, 5000000).replace('<a:r><a:rPr lang="en-US"/><a:t>DATE</a:t></a:r>', field)
+    part = "ppt/slideMasters/slideMaster1.xml" if where == "master" else "ppt/slides/slide2.xml"
+    out = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(deck([(t, "", 0, "") for t in ("ONE", "TWO", "THREE")]))) as old, zipfile.ZipFile(out, "w") as new:
+        for info in old.infolist():
+            data = old.read(info).decode()
+            new.writestr(info, data.replace("</p:spTree>", box + "</p:spTree>") if info.filename == part else data)
+    return out.getvalue()
+
+
+WHERE = pytest.mark.parametrize("where", ["box", "footer", "master"])
+
+
+@WHERE
+def test_an_automatic_date_becomes_its_saved_text(where):
+    content = _dated(where)
+    on = [1, 2, 3] if where == "master" else [2]
+    assert [s.number for s in presentation.read(content) if s.dated] == on
+    frozen = presentation.freeze(content)
+    assert not any(s.dated for s in presentation.read(frozen))
+    with zipfile.ZipFile(io.BytesIO(frozen)) as z:
+        part = z.read("ppt/slideMasters/slideMaster1.xml" if where == "master" else "ppt/slides/slide2.xml").decode()
+    assert '<a:r><a:rPr lang="en-US"/><a:t>3/3/2019</a:t></a:r>' in part and "fld" not in part
+    assert presentation.freeze(frozen) is frozen
+
+
+def test_a_date_with_no_saved_text_stays_and_is_warned_about():
+    content = _dated("box", " ")
+    assert presentation.freeze(content) is content
+    assert "Slide 2 has an automatic date" in presentation.supplement(presentation.read(content), 3)
+    assert presentation.freeze(b"not a deck") == b"not a deck"
+
+
+def _as_powerpoint(ppt: bytes, how: str) -> bytes:
+    """LibreOffice writes an automatic date into a .ppt as plain text. This
+    puts what PowerPoint writes in its place, in the same number of bytes."""
+    typed = date.today().strftime("%m/%d/%Y").encode("utf-16-le")
+    typed = struct.pack("<HHI", 0, 0x0FA0, len(typed)) + typed
+    with olefile.OleFileIO(io.BytesIO(ppt)) as ole:
+        data = ole.openstream("PowerPoint Document").read()
+        assert data.count(typed) == 1
+        if how == "field":
+            mark = struct.pack("<HHI", 0, 0x0FA0, 4) + "* ".encode("utf-16-le") + struct.pack("<HHIIBBBB", 0, 0x0FF7, 8, 0, 0, 0, 0, 0)
+            data = data.replace(typed, mark)
+        else:  # the slide's footer is set to today's date
+            at = data.index(struct.pack("<HHI", 0, 0x0FDA, 4), data.index(typed) - 2000)
+            data = data[: at + 10] + b"\x03" + data[at + 11 :]
+        ole.write_stream("PowerPoint Document", data)
+        return ole.fp.getvalue()
+
+
+@needs_soffice
+@pytest.mark.parametrize("ext, where", [("pptx", "box"), ("pptx", "footer"), ("pptx", "master"), ("odp", "box"), ("odp", "master"),
+                                        ("ppt", "field"), ("ppt", "setting"), ("ppt", "typed")])  # fmt: skip
+def test_real_decks_keep_the_date_or_warn(tmp_path, ext, where):
+    content = _dated(where)
+    with Converter(tmp_path / "w", Options(request_id="T", jobs=1), lambda m: None) as conv:
+        if ext != "pptx":
+            convert._write_profile(tmp_path / "profile")
+            (tmp_path / "input.pptx").write_bytes(content)
+            content = conv._soffice(tmp_path / "input.pptx", ext, tmp_path).read_bytes()
+        if where in ("field", "setting"):
+            content = _as_powerpoint(content, where)
+        res = conv.convert(Attachment(f"deck.{ext}", content, ""))
+    pages, _, added = page_text(res.pdf_path).partition("Added during conversion to PDF.")
+    print(ext, where, repr(pages), repr(added))
+    if ext == "pptx":
+        assert pages.count("3/3/2019") == (3 if where == "master" else 1) and not added
+        assert str(date.today().year) not in pages
+    elif where == "typed":  # nothing automatic about it
+        assert not added
+    else:
+        wanted = {"box": "Slide 2 has an automatic date", "master": "Slides 1–3 have an automatic date"}
+        assert wanted.get(where, "This presentation has automatic dates") in " ".join(added.split())
+
+
+def test_a_ppt_that_cannot_be_read_is_warned_about():
+    assert presentation.ppt_has_dates(b"nonsense")
+    assert "has automatic dates" in presentation.supplement(presentation.read(deck(DECK)), 3, True)

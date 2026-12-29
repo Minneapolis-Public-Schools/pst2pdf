@@ -680,3 +680,23 @@ def test_files_a_zip_could_not_give_are_listed(tmp_path, recorded_render):
     assert "held files that could" in recorded_render[-1]
     listed = (tmp_path / "out" / "Message list - DO NOT RELEASE.csv").read_text("utf-8-sig")
     assert "its files follow, except: bad.txt: damaged" in listed
+
+
+@pytest.mark.parametrize("extra", [{}, {"appendix_over": 0}, {"survey": True}])
+def test_what_could_not_be_cleaned_is_on_start_here_and_in_no_volume(tmp_path, recorded_render, monkeypatch, extra):
+    from pst2pdf import convert
+
+    real = convert.sanitize_pdf
+    monkeypatch.setattr(convert, "sanitize_pdf", lambda *a, **k: real(*a, **k) | {"uncropped": 2, "unchecked": 1})
+    pdf = tmp_path / "a.pdf"
+    _fake_render_pdf("", pdf)
+    inbox = tmp_path / "extract" / "Inbox"
+    inbox.mkdir(parents=True)
+    write_eml(make_message(subject="Plans", attachments=[("plans.pdf", pdf.read_bytes())]), inbox / "1.eml")
+    stats = cli.build_volumes(tmp_path / "extract", tmp_path / "out", _options(convert_attachments=True, **extra), tmp_path / "work")
+    (line,) = stats["uncleaned"]
+    assert line.startswith("“plans.pdf” (message 1") and "the cropped-off part of 2 pictures; drawing instructions" in line
+    assert "T-" in line or extra.get("survey")
+    naming = [h for h in recorded_render if "cropped-off part" in h]
+    assert len(naming) == 1 and "may still hold something nobody can see" in naming[0]
+    assert "Volume 01" in line and extra == {} or "Attachments 01" in line or extra.get("survey")

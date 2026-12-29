@@ -85,13 +85,13 @@ released, you are welcome to be credited in its notes.
   but never draws, and metadata inside JPEG and JPEG 2000 pictures go too.
 * The cropped-off parts of pictures in Office files are painted over. This
   does not cover drawings (EMF, SVG) or picture formats it cannot rewrite,
-  which are logged as a warning, and pictures in attached PDFs are left as
+  which are named on START HERE and in the manifest, and pictures in attached PDFs are left as
   they are.
 * Three things in an attached PDF stay, because they can be part of the
   evidence or are needed to search it: content outside a page’s crop box, text
   drawn in the background’s color, and the invisible text layer of a scan.
   Acrobat’s “Sanitize and remove hidden information” is the step for those.
-  A page whose drawing instructions cannot be read is also kept as it is, with
-  a warning.
+  A page whose drawing instructions cannot be read is also kept as it is, and
+  START HERE names the attachment.
 * Message bodies lose scripts, style blocks, frames, forms and alt text.
   Links are printed as visible text, and remote resources are never fetched.

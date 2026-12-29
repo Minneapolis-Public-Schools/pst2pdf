@@ -1,0 +1,19 @@
+{#-
+  Attachments pst2pdf could not clean completely, on START HERE and the
+  attachment survey. Context: counts.uncleaned (list of lines). Only on pages
+  that are kept back: a released one would say where to look.
+-#}
+  {%- if counts.uncleaned %}
+  <p class="found"><strong>The pages of {{ counts.uncleaned | length | thousands }} attachment{{ "" if counts.uncleaned | length == 1 else "s" }}
+    may still hold something nobody can see.</strong> Before you release {{ "it" if counts.uncleaned | length == 1 else "them" }}, open the original
+    {{ "file" if counts.uncleaned | length == 1 else "files" }} to see what is hidden. Do not count on redaction or Acrobat&rsquo;s sanitize step to remove it.
+    If it must not go out, leave the attachment out with an omit decision, or print its redacted pages and scan them:</p>
+  <ul>
+    {%- for line in counts.uncleaned[:20] %}
+    <li style="overflow-wrap: anywhere">{{ line }}</li>
+    {%- endfor %}
+    {%- if counts.uncleaned | length > 20 %}
+    <li>and {{ (counts.uncleaned | length - 20) | thousands }} more, in the manifest</li>
+    {%- endif %}
+  </ul>
+  {%- endif %}

@@ -78,6 +78,7 @@ class RunStats:
     attachments_appendix: int = 0  # slots whose pages are in the appendix volumes (--appendix-over), a pointer page in their place
     appendix_items: int = 0  # distinct items in the appendix volumes
     attachments_containers_partial: int = 0  # of those, zips with files inside that could not be shown
+    uncleaned: list[str] = field(default_factory=list)  # attachments whose pages may hold something unseen, described
     shortages: list[str] = field(default_factory=list)  # items the computer had too little memory or disk space for, described
     messages_missing: int = 0  # items that could not be read or shown; the message list has a row for each
     decisions_unmatched: list[str] = field(default_factory=list)  # --decisions: rows that matched no attachment, described
@@ -896,6 +897,7 @@ def _counts(stats: RunStats, plan: Plan | None, options: Options) -> dict[str, A
         "appendix_items": stats.appendix_items,
         "attachments_containers_partial": stats.attachments_containers_partial,
         "shortages": list(stats.shortages or []),
+        "uncleaned": list(stats.uncleaned or []),
         "messages_missing": stats.messages_missing,
         "archive_checked": stats.archive_checked,
         "decisions_unmatched": list(stats.decisions_unmatched or []),
@@ -1002,6 +1004,28 @@ def write_start_here(
     else:
         html = build_start_here_html(options, stats, plan)
     render.render_checked(html, out)
+    return out
+
+
+def describe_flaws(bundles: list[MessageBundle], plan: Plan | None, options: Options) -> list[str]:
+    """One line per attachment that could not be cleaned completely, with
+    where its pages are. For the pages that are kept back only."""
+    out = []
+    seen: set[str] = set()
+    for b in sorted(bundles, key=lambda x: x.seq):
+        for e in b.attachments:
+            if e.converted is None or not e.converted.flaws or e.sha256 in seen:
+                continue
+            seen.add(e.sha256)
+            where = f"message {b.seq}"
+            if plan is not None:
+                item = plan.appendix_ranges.get(e.appendix_item) if e.appendix_item is not None else None
+                rng = item or plan.attachment_ranges.get((b.seq, e.index))
+                name = appendix_volume_name(plan, e.appendix_item) if item else volume_name(plan, rng.start if rng else None)
+                where += f", {name}"
+                if options.stamp_bates and rng:
+                    where += f", {page_range_text(options.bates, rng)}"
+            out.append(f"“{e.filename or 'no name'}” ({where}): {e.converted.flaws}")
     return out
 
 

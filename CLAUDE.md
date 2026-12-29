@@ -210,9 +210,11 @@ communicating only through the dataclasses in `model.py`:
    numbers shrunk rather than `###`, formulas replaced by their saved
    results), then to .ods, then to PDF. The .ods step is load-bearing:
    LibreOffice never fits rows to their text in an .xlsx, and in an .ods only
-   the first 200 rows unless `fit_rows` removes the saved heights. The first
-   run still recalculates volatile formulas such as TODAY() in .xls, .xlsb and
-   .ods. openpyxl
+   the first 200 rows unless `fit_rows` removes the saved heights. Before the
+   first run **savedvalues.py** replaces the formulas in .xls, .xlsb and .ods
+   with their saved results, since LibreOffice works TODAY() out again whenever
+   it opens a file. `&D` and `&T` in a header have no saved result and print as
+   `[print date]` and `[print time]`. openpyxl
    did this before and dropped text boxes and saved results, so it is only
    used by the tests. `spreadsheet.review` compares the pages with every cell
    and lists what does not show on an added page. A workbook `prepare` cannot
@@ -227,11 +229,19 @@ communicating only through the dataclasses in `model.py`:
    asked (`PDF_FILTER`) and never speaker notes or comments, so their text is
    read from the .pptx (.ppt and .odp are first saved as one, for reading only)
    and goes on an added page. Exporting LibreOffice’s own notes pages would
-   double every deck.
+   double every deck. LibreOffice works automatic dates out again too:
+   `freeze` puts the saved text in their place in a .pptx, and the added page
+   warns about .ppt and .odp. For a .ppt the file’s own records say whether it
+   has any (`ppt_has_dates`), since LibreOffice’s copy need not show them.
+   LibreOffice writes dates into a .ppt as plain text, so a test needs a file
+   patched to hold what PowerPoint writes.
    Every PDF that comes out of LibreOffice or in as an attachment then goes
    through **pdfclean.py**, which removes what a page carries and does not
    show (replacement text, undrawn objects, unknown keys, photo metadata) and,
    for LibreOffice output only, paints over the cropped-off parts of pictures.
+   What it could not clean goes in `ConvertedAttachment.flaws` and from there
+   to START HERE, never onto a page of a volume. The wrapper hides warnings, so
+   a `log.warning` alone tells nobody.
    It must never change what shows: check a change to it by comparing renders.
    A PDF’s annotations are drawn onto the page before they are removed, and
    **pdfnotes.py** lists the rest (note text, hidden notes, unapplied redaction
@@ -457,7 +467,7 @@ was removed. It is an error that points at `--triage`.
 ```
 pst2pdf/
 ├── Dockerfile            # python:3.12-slim-bookworm + pst-utils + WeasyPrint libs + LibreOffice (nogui) + Noto Sans CJK + Noto Color Emoji
-├── pyproject.toml        # hatchling; jinja2, weasyprint, pypdf, pdfplumber, reportlab, Pillow, extract-msg, compressed-rtf, icalendar, libpff-python, pypdfium2
+├── pyproject.toml        # hatchling; jinja2, weasyprint, pypdf, pdfplumber, reportlab, Pillow, extract-msg, olefile, compressed-rtf, icalendar, libpff-python, pypdfium2
 ├── pst2pdf.sh            # wrapper
 ├── PRIVACY.md            # what the tool does with data, and how that is enforced
 ├── SECURITY.md           # how to report a vulnerability, what counts
@@ -481,8 +491,9 @@ pst2pdf/
 │   ├── decisions.py      # --decisions: the reviewers’ per-attachment decisions (latest, omit)
 │   ├── searchreport.py   # --search-report: the Purview query from the export’s Summary CSV
 │   ├── spreadsheet.py    # workbooks: shows hidden content, no cut-off text, checks the pages against the cells
+│   ├── savedvalues.py    # .xls, .xlsb and .ods formulas replaced by their saved results
 │   ├── worddoc.py        # Word documents: saved dates, comments, hidden text, who changed what
-│   ├── presentation.py   # slide decks: speaker notes, comments, hidden slides
+│   ├── presentation.py   # slide decks: speaker notes, comments, hidden slides, saved dates
 │   ├── textpdf.py        # plain text and delimited tables straight to PDF (reportlab)
 │   ├── embeddedcmap.py   # pdfminer reads embedded-CMap fonts (for premark)
 │   └── natives.py        # original attachment files: --triage IDs, files and index; --keep-natives

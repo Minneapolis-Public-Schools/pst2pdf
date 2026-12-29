@@ -82,6 +82,7 @@ class ConvertedAttachment:
     page_count: int = 0
     reason: str = ""  # human-readable, filled when status is "placeholder" (e.g. "password protected") or "withheld"
     summary: str = ""  # a shorter reason for the exceptions table, when the full one is long (withheld)
+    flaws: str = ""  # what its pages may still hold unseen, for the pages that are kept back
     shortage: str = ""  # "memory" or "disk": the computer ran short, and the file may be fine
     decision: str = ""  # with status "withheld": the reviewers' decision behind it, "latest" or "omit"
 

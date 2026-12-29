@@ -95,6 +95,7 @@
     {%- if counts.skipped_non_mail %} {{ counts.skipped_non_mail | thousands }} contact{{ " is" if counts.skipped_non_mail == 1 else "s are" }}
     not in the volumes. The message list names {{ "it" if counts.skipped_non_mail == 1 else "them" }}.{% endif %}</p>
   {%- include "_shortage.html" %}
+  {%- include "_uncleaned.html" %}
   {%- include "_unchecked.html" %}
   {%- include "_unmatched.html" %}
   <p class="found">Attachments: {{ counts.attachments | thousands }}.

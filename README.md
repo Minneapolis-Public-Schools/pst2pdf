@@ -418,6 +418,12 @@ output/
   the run ends with an error, so `--zip` makes no zip. Do not release that
   output. Free some disk space or give Docker more memory in its settings, and
   run again. `--jobs 1` needs less memory and takes longer.
+* **What could not be cleaned is named.** Sometimes the cropped-off part of a
+  picture cannot be painted over, a drawing cannot be checked, or text runs
+  past the edge of an attachment’s page. START HERE, the survey, the manifest
+  and the run’s messages then list the attachment, its pages and what may
+  still be in them. No volume mentions it, because that would tell the
+  recipient where to look. Check those pages before you release them.
 * **Attachments without a name** are kept and called “Unnamed attachment”,
   with an extension that fits what they hold. They used to be left out.
 * **Attachments without pages of their own** get a one-page note in their
@@ -443,9 +449,11 @@ output/
   prints. Columns are widened and text is wrapped where it would be cut off,
   and the top of the page names what was hidden, as in
   `Hidden in the original file: rows 5–9`. A formula shows the result saved in the file,
-  which is what the sender last saw. In the older .xls format, and in .xlsb
-  and .ods, a formula such as `TODAY()` still shows the day of the conversion.
-  The finished pages are then compared with
+  which is what the sender last saw, in .xls, .xlsb and .ods files too. If a
+  formula such as `TODAY()` has no saved result that can be read, the added
+  page warns that its date comes from the conversion. A date or time code in a
+  page header or footer has no saved result at all, so the page says
+  `[print date]` or `[print time]` there. The finished pages are then compared with
   the cells. Text that still does not show, such as white text or a cell too
   tall for a page, is listed on a page added at the end. If a spreadsheet
   cannot be checked, the added page says so. A large hidden sheet can add many
@@ -462,7 +470,9 @@ output/
   their place, and a page added at the end says which they are. The same page
   holds the speaker notes and comments, slide by slide, with the name of each
   comment’s author. Notes are printed as text only, and the page says when
-  they also hold a picture. If a presentation cannot be checked, the added
+  they also hold a picture. An automatic date prints as it was last saved in
+  a .pptx file. In the older .ppt format and in .odp it shows the day of the
+  conversion, and the added page warns of it. If a presentation cannot be checked, the added
   page says so.
 * **Deleted mail.** Messages in the archive’s Deleted Items folder, and in
   folders under it, are included like any others. The index names the folder

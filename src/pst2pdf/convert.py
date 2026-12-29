@@ -40,7 +40,7 @@ from email.utils import parsedate_to_datetime
 from html import escape
 from pathlib import Path
 
-from . import confine, pdfclean, pdfnotes, presentation, resources, spreadsheet, textpdf, worddoc
+from . import confine, pdfclean, pdfnotes, presentation, resources, savedvalues, spreadsheet, textpdf, worddoc
 from .model import Attachment, ConvertedAttachment, MessageModel, Options
 
 try:  # POSIX only, and imported here so the fork hook never has to (see below)
@@ -573,6 +573,7 @@ class Converter:
         self._render_pool: ProcessPoolExecutor | None = None
         self._render_pool_lock = threading.Lock()
         self._alone = False  # one job at a time, each in a process of its own (retry)
+        self._now = threading.local()  # .flaws: what the file this thread converts may still hold unseen
         self._cache_lock = threading.Lock()
         self._cache: dict[str, Future[ConvertedAttachment]] = {}
         self.blocked_urls = 0  # remote resources refused while laying out HTML attachments
@@ -668,6 +669,8 @@ class Converter:
         with self._cache_lock:
             self.blocked_urls += result.blocked
             render.note_offpage(result, name or "attachment")
+        if result.offpage:
+            self._now.flaws.append("text or pictures past the edge of a page, where nobody sees them")
         return out
 
     def __enter__(self) -> Converter:
@@ -680,6 +683,7 @@ class Converter:
 
     def _convert_uncached(self, attachment: Attachment, digest: str) -> ConvertedAttachment:
         name = attachment.filename or "attachment"
+        flaws = self._now.flaws = []
         try:
             if attachment.size == 0:
                 raise _Placeholder("empty file (0 bytes)")
@@ -730,7 +734,7 @@ class Converter:
                 raise _Placeholder(f"{pages:,} pages, more than the {max_pages:,}-page limit")
             status = "passthrough" if method == "pdf" else "converted"
             log.debug("%s: %s via %s, %d page(s)", name, status, method, pages)
-            return ConvertedAttachment(attachment, status, method, final, pages)
+            return ConvertedAttachment(attachment, status, method, final, pages, flaws="; ".join(dict.fromkeys(flaws)))
         except _Placeholder as exc:
             log.info("%s: placeholder: %s", name, str(exc).splitlines()[0])
             return ConvertedAttachment(attachment, "placeholder", "none", None, 0, str(exc))
@@ -757,20 +761,22 @@ class Converter:
             src, prepared = self._prepare_workbook(att, src, tmp)
         deck = ext in presentation.EXTS
         written = None
+        if ext in presentation.NATIVE_EXTS:
+            src.write_bytes(self._layout(presentation.freeze, src.read_bytes()))
         if ext in worddoc.EXTS:
             src, written = self._prepare_document(att, src, tmp)
         produced = self._soffice(src, "pdf", tmp, presentation.PDF_FILTER if deck else "pdf")
         # Office exports carry link annotations (and can carry attached files);
         # the same pass-through hygiene as for PDF attachments applies.
         clean = tmp / "clean.pdf"
-        sanitize_pdf(produced.read_bytes(), clean, crop_images=True)
+        self._now.flaws += _flaws(sanitize_pdf(produced.read_bytes(), clean, crop_images=True))
         if ext in spreadsheet.EXTS:
             if prepared is None:
                 log.info("%s: could not prepare the workbook, converting it as is", att.filename)
                 note = spreadsheet.UNCHECKED
             else:
                 try:
-                    note = self._layout(spreadsheet.review, clean, prepared.cells, prepared.notes)
+                    note = self._layout(spreadsheet.review, clean, prepared.cells, prepared.notes, prepared.recalculated)
                 except Exception as exc:  # noqa: BLE001 - the pages are fine, only unchecked
                     if resources.kind(exc):
                         raise
@@ -784,7 +790,8 @@ class Converter:
                 clean = self._add_pages(clean, note, tmp)
         elif deck:
             slides = self._read_deck(att, src, tmp)
-            note = presentation.UNCHECKED if slides is None else presentation.supplement(slides, pdf_page_count(clean))
+            dates = ext in ("ppt", "pps") and presentation.ppt_has_dates(att.content)
+            note = presentation.UNCHECKED if slides is None else presentation.supplement(slides, pdf_page_count(clean), dates)
             if note:
                 clean = self._add_pages(clean, note, tmp)
         return clean, method
@@ -821,9 +828,11 @@ class Converter:
         pages must show; or *src* as it is and None."""
         ready = src
         try:
-            if src.suffix[1:] not in spreadsheet.NATIVE_EXTS:
+            rewritten = src.suffix[1:] not in spreadsheet.NATIVE_EXTS
+            if rewritten:
+                src.write_bytes(self._layout(savedvalues.freeze, src.read_bytes(), src.suffix[1:]))
                 ready = self._soffice(src, "xlsx", tmp)
-            prepared = self._layout(spreadsheet.prepare, ready.read_bytes(), Path(att.filename or "").name)
+            prepared = self._layout(spreadsheet.prepare, ready.read_bytes(), Path(att.filename or "").name, rewritten)
             if prepared is None:
                 return src, None
             ready = tmp / "prepared" / "input.xlsx"
@@ -964,6 +973,7 @@ class Converter:
         out = tmp / "clean.pdf"
         notes: list[str] = []
         stats = sanitize_pdf(att.content, out, notes=notes)
+        self._now.flaws += _flaws(stats)
         if stats["annotations"]:
             log.info(
                 "%s: removed %d annotation(s), drew %d onto the page",
@@ -1088,6 +1098,18 @@ class Converter:
 # --------------------------------------------------------------------------
 # Helpers
 # --------------------------------------------------------------------------
+
+
+def _flaws(stats: dict[str, int]) -> list[str]:
+    """What :func:`sanitize_pdf` could not take out, for START HERE. Never for
+    a page: it would tell whoever receives it where to look."""
+    out = []
+    if stats["uncropped"]:
+        n = stats["uncropped"]
+        out.append(f"the cropped-off part of {n:,} picture{'' if n == 1 else 's'}")
+    if stats["unchecked"]:
+        out.append("drawing instructions that could not be read, and so not checked for hidden content")
+    return out
 
 
 def _mb(num: int) -> str:

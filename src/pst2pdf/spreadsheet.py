@@ -71,6 +71,7 @@ class Cell:
 class Prepared:
     content: bytes  # the rewritten .xlsx
     cells: list[Cell] = field(default_factory=list)  # every text a page must show
+    recalculated: bool = False  # a date or the like is on the page as LibreOffice worked it out
     notes: list[str] = field(default_factory=list)  # hidden rows and columns too many to name in a header
 
 
@@ -894,6 +895,7 @@ def _escape_header(text: str) -> str:
 
 
 _SECTION_RE = re.compile(r"((?:&&|&[^LCR]|[^&])*)(?:&([LCR])|$)")
+_HEADER_CODE_RE = re.compile(r"&&|&[FDT]", re.IGNORECASE)
 _BLANK = "\u00a0"  # LibreOffice drops a line with nothing on it
 
 
@@ -922,8 +924,11 @@ def _add_note(header: str, note: str) -> str:
 
 def _headers(scan: _Scan, note: str, name: str) -> dict[str, str]:
     """The sheet's own headers and footers with *note* added. LibreOffice opens
-    a copy named input.xlsx, so the file name is written out."""
-    own = {k: v.replace("&F", _escape_header(name)) for k, v in scan.header.items()}
+    a copy named input.xlsx, so the file name is written out. The date and time
+    codes give the moment of printing and nothing is saved with them, so the
+    page says what stood there and not the day of the conversion."""
+    codes = {"&F": _escape_header(name), "&D": "[print date]", "&T": "[print time]"}
+    own = {k: _HEADER_CODE_RE.sub(lambda m: codes.get(m[0].upper(), m[0]), v) for k, v in scan.header.items()}
     if note:
         wanted = ["oddHeader"]
         if _on(scan.header_attrs.get("differentOddEven", "")):
@@ -975,18 +980,29 @@ def fit_rows(ods: bytes) -> bytes:
     return out.getvalue()
 
 
-def prepare(content: bytes, name: str = "") -> Prepared | None:
-    """Rewrite an .xlsx so that everything in it prints. None when the file is
+#: Functions with another result every day, or in another file.
+_VOLATILE_RE = re.compile(rb"\b(?:TODAY|NOW|RAND|RANDBETWEEN|CELL|INFO)\(")
+_FORMULA_RE = re.compile(rb"<(?:\w+:)?(?:f|definedName)\b[^>]*>([^<]*)<")
+
+
+def _volatile(xml: bytes) -> bool:
+    return any(_VOLATILE_RE.search(formula) for formula in _FORMULA_RE.findall(xml))
+
+
+def prepare(content: bytes, name: str = "", rewritten: bool = False) -> Prepared | None:
+    """Rewrite an .xlsx so that everything in it prints. *rewritten*: the file
+    is LibreOffice's copy of an older format, so the result saved with a
+    volatile formula is LibreOffice's own. None when the file is
     not one this can read, and the caller must say so on the page."""
     try:
-        return _prepare(content, name)
+        return _prepare(content, name, rewritten)
     except MemoryError:
         raise
     except Exception:  # noqa: BLE001 - malformed in any of a hundred ways
         return None
 
 
-def _prepare(content: bytes, name: str) -> Prepared | None:
+def _prepare(content: bytes, name: str, rewritten: bool) -> Prepared | None:
     with zipfile.ZipFile(io.BytesIO(content)) as source:
         infos = source.infolist()
         names = {i.filename for i in infos}
@@ -1040,6 +1056,8 @@ def _prepare(content: bytes, name: str) -> Prepared | None:
             if more:
                 prepared.notes.append(more)
             changed[part] = _SheetRewriter(scan, len(styles), _headers(scan, note, name)).run(xml)
+            # What is left after the rewriting are formulas with no saved result.
+            prepared.recalculated |= _volatile(xml if rewritten else changed[part])
             prepared.cells += [Cell(sheet, *cell) for cell in scan.cells]
             for kind, table in relations(part).values():
                 if kind == "table" and table in names:
@@ -1096,9 +1114,15 @@ def unseen(page_text: str, cells: list[Cell]) -> list[Cell]:
     return [cell for cell in cells if cell.invisible or not seen.issuperset(pieces[cell.text])]
 
 
-def supplement(missing: list[Cell], notes: list[str], hashes: bool = False) -> str:
+def supplement(missing: list[Cell], notes: list[str], hashes: bool = False, recalculated: bool = False) -> str:
     """The text of the page added behind the workbook, or "" for none."""
     parts = []
+    if recalculated:
+        parts.append(
+            "This spreadsheet has formulas for the current date or time, or for random numbers, and no result of theirs could be "
+            "read from the file. What the pages before this one show for them, and for cells that depend on them, comes from the conversion. "
+            "Open the original file to see what it held."
+        )
     if notes:
         parts.append("Hidden rows and columns, shown on the pages before this one:\n\n" + "\n\n".join(notes))
     if missing:
@@ -1114,7 +1138,7 @@ def supplement(missing: list[Cell], notes: list[str], hashes: bool = False) -> s
 UNCHECKED = (
     "Added during conversion to PDF. This page is not part of the spreadsheet.\n\n"
     "This spreadsheet could not be checked for hidden sheets, rows and columns, or for text cut off at the edge of "
-    "a cell. If it matters, open the original file.\n"
+    "a cell, and a date on its pages may be from the conversion. If it matters, open the original file.\n"
 )
 
 
@@ -1135,8 +1159,8 @@ def page_text(pdf: Path) -> str:
         document.close()
 
 
-def review(pdf: Path, cells: list[Cell], notes: list[str]) -> str:
+def review(pdf: Path, cells: list[Cell], notes: list[str], recalculated: bool = False) -> str:
     """The supplement the converted workbook needs, "" for none."""
     text = page_text(pdf)
     hashes = "###" in text and not any("###" in c.text for c in cells)
-    return supplement(unseen(text, cells), notes, hashes)
+    return supplement(unseen(text, cells), notes, hashes, recalculated)

@@ -563,7 +563,11 @@ are the deliberate departures, recorded so the contract stays honest.
   through `PDF_FILTER`, so slide and page numbers agree.
   `supplement(slides, pages)` is the text of the added page, which also says
   when the number of pages differs from the number of slides. None from `read`
-  adds the page that says the deck was not checked.
+  adds the page that says the deck was not checked. `freeze(content)` runs
+  before LibreOffice and turns each `datetime` field with saved text, on a
+  slide, layout, master or diagram, into an ordinary run. `Slide.dated` marks
+  the slides that still show one, and `ppt_has_dates(content)` looks for date
+  records and footer settings in a .ppt, both for a warning in `supplement`.
 * **`pdfclean.clean(writer, crop_images=False)`** runs at the end of
   `sanitize_pdf`. It reads each content stream with its own tokenizer and
   changes only the bytes it has to, so pages render as before. `BDC` and `DP`
@@ -573,7 +577,18 @@ are the deliberate departures, recorded so the contract stays honest.
   as an upright box around each path, never smaller than what shows, takes the
   union over every use of an image, and paints the rest white without changing
   the image’s size. Anything it cannot follow is left as it was and counted in
-  `unchecked` or `uncropped`.
+  `unchecked` or `uncropped`. `convert._flaws` puts those in words, in
+  `ConvertedAttachment.flaws`, with text left outside a page. After planning,
+  `report.describe_flaws` adds the page numbers and `_uncleaned.html` prints
+  them on START HERE and the survey. Never on a page of a volume.
+* **`savedvalues.freeze(content, ext)`** replaces the formulas of an .xls,
+  .xlsb or .ods with their saved results before LibreOffice opens the file.
+  An .xls stream keeps its length: the rest of each formula’s record goes to a
+  record number nothing uses. When every formula’s saved result is 0 the
+  program that wrote the file never worked them out, and nothing changes.
+  Files it cannot read come back unchanged. `spreadsheet.prepare(rewritten=True)`
+  then finds the volatile formulas left and sets `recalculated`, which prints
+  a warning on the added page.
 * **`Organized` and `MessageBundle`** carry `copies`, the number of times the
   archive held the message, because a Microsoft Purview export holds the same
   message once per mailbox searched into one flat folder, so a folder list alone cannot
