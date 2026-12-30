@@ -488,13 +488,19 @@ output/
 * **Deleted mail.** Messages in the archive’s Deleted Items folder, and in
   folders under it, are included like any others. The index names the folder
   each message came from.
+* **What each item is.** The index has a Type column, and each message’s
+  bookmark in Acrobat ends with the same word (`0012 · 2024-03-15 09:12 ·
+  Teams`): Email, Teams, Calendar, Invite (a meeting invitation, a reply to
+  one, or a cancellation), Task, Note, and so on. If the archive does not show
+  which emails are meeting invitations, those are listed as Email and the
+  index says so.
 * **Duplicates.** A message found in more than one folder appears once, when
   every copy carries the same attachments. If a copy has a file another lacks,
   or a different version of it, each version stays. An
   attachment identical to an earlier one is replaced by a one-page note
   pointing to the first copy’s pages.
-* **Bookmarks and metadata carry no content.** Bookmarks are message numbers
-  and dates only. Links in bodies are rendered as visible text, never as link
+* **Bookmarks and metadata carry no content.** Bookmarks are message numbers,
+  dates, and the type of item only. Links in bodies are rendered as visible text, never as link
   annotations. Image alt text is dropped. Nothing is embedded. What an
   attached PDF can still hold out of sight is listed under “No hidden
   channels” above.

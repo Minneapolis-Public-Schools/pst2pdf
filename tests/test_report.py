@@ -384,8 +384,9 @@ def test_index_rows_and_layout(world):
     assert "Volume 01 of 01 DOC-000001 to DOC-000019 1 to 4" in text
     # Message 1: two body pages then 3 attachments (5 + 1 + 3 pages) -> 3..13.
     assert "DOC-000003 to 000013" in text
-    # Calendar rows are labelled; deduped folders are all listed.
-    assert "Calendar: Budget review meeting" in text
+    # Every row says what the item is; deduped folders are all listed.
+    assert "<th>Type</th>" in html and "Calendar:" not in text
+    assert [r["type"] for r in report._index_rows(bundles, plan, opts)] == ["Email", "Calendar", "Email", "Email"]
     assert "Inbox/Projects, Sent Items" in text
     # Long recipient lists are trimmed to two names, no addresses in the index.
     assert "Bob Example, Carol Example and 4 more" in text
@@ -405,6 +406,24 @@ def test_index_rows_and_layout(world):
     # Folders differ, so the Folder column is present.
     assert "<th>Folder</th>" in html
     assert "All messages come from the folder" not in text
+
+
+def test_index_legend_explains_invites_and_doubt(world):
+    bundles, plan, opts = world
+    doubt = "Some meeting invitations may be listed as Email"
+    text = _text(report.build_index_html(bundles, plan, opts))
+    assert doubt in text and "Invite is a meeting invitation" not in text
+    for b in bundles:
+        b.model.node_id = b.seq
+    bundles[0].model.message_class = "IPM.Schedule.Meeting.Request"
+    text = _text(report.build_index_html(bundles, plan, opts))
+    assert doubt not in text and "Invite is a meeting invitation, a reply to one, or a cancellation." in text
+
+
+def test_index_widths_name_every_column():
+    for (bates, folder), widths in report._INDEX_WIDTHS.items():
+        assert len(widths) == 8 + bates + folder
+        assert sum(widths) == pytest.approx(100)
 
 
 def test_index_drops_folder_column_when_all_the_same(world):

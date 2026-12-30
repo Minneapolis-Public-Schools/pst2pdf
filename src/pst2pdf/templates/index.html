@@ -3,7 +3,8 @@
   message_count, volume_count, page_count, bates (are pages numbered?),
   overall_range, volumes (rows), rows (per-message rows from
   report._index_rows), common_folder (the one folder every message came from,
-  else None), col_widths, images_flagged, and with --appendix-over
+  else None), col_widths, images_flagged, has_invites, invitations_unknown (an
+  “Email” could be a meeting invitation), and with --appendix-over
   appendix_volumes, appendix_rows, appendix_widths (all empty otherwise).
 
   With bates off the volumes carry no printed page numbers, so there is
@@ -74,6 +75,7 @@
         {%- if bates %}
         <th>Pages</th>
         {%- endif %}
+        <th>Type</th>
         <th>Date</th>
         <th>From</th>
         <th>To</th>
@@ -92,10 +94,11 @@
         {%- if bates %}
         <td class="bates">{{ r.range }}</td>
         {%- endif %}
+        <td>{{ r.type }}</td>
         <td class="date">{{ r.date }}</td>
         <td class="people">{{ r.from }}</td>
         <td class="people">{{ r.to }}</td>
-        <td class="subject">{% if r.kind == "calendar" %}<span class="muted">Calendar:</span> {% endif %}{{ r.subject }}{% if r.messages %}, {{ r.messages | thousands }} message{{ "" if r.messages == 1 else "s" }}{% endif %}</td>
+        <td class="subject">{{ r.subject }}{% if r.messages %}, {{ r.messages | thousands }} message{{ "" if r.messages == 1 else "s" }}{% endif %}</td>
         {%- if not common_folder %}
         <td>{{ r.folders }}</td>
         {%- endif %}
@@ -109,6 +112,10 @@
   <p class="legend">
     {% if bates %}<strong>Pages</strong> are the numbers printed at the bottom right of each page, covering the message and its attachments.
     {% else %}<strong>#</strong> is the message number, shown in Acrobat&rsquo;s bookmarks.
+    {% endif %}
+    {%- if has_invites %}<strong>Invite</strong> is a meeting invitation, a reply to one, or a cancellation.
+    {% endif %}
+    {%- if invitations_unknown %}Some meeting invitations may be listed as <strong>Email</strong>, because this archive did not show which they were.
     {% endif %}<strong>Att.</strong> is how many attachments follow the message{% if appendix_rows %}, counting those in the attachment volumes, which are listed below{% endif %}.
     <strong>Pict.</strong> marks the {{ images_flagged | thousands }} {{ "row" if chat_sections else "message" }}{{ " that contains" if images_flagged == 1 else "s that contain" }} pictures:
     words inside a picture are not found by search and must be marked by hand.
