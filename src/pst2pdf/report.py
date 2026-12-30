@@ -28,7 +28,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from . import __version__, build, decisions, natives, render, searchreport, survey
+from . import __version__, build, contenttypes, decisions, natives, render, searchreport, survey
 from .model import AppendixItem, AttachmentEntry, MessageBundle, NativeFile, Options, PageRange, Plan, Volume
 
 START_HERE_NAME = "00 START HERE.pdf"
@@ -59,7 +59,7 @@ class RunStats:
     expected; unknown keys are ignored.
     """
 
-    messages_found: int = 0  # mail + calendar items parsed from the archive
+    messages_found: int = 0  # mail + calendar items parsed from the archive, of the types --only names
     messages: int = 0  # in the volumes, after dedup
     duplicates_removed: int = 0  # messages found in more than one folder and shown once
     calendar_items: int = 0  # in the volumes, after dedup
@@ -86,6 +86,8 @@ class RunStats:
     decisions_undecided: list[str] = field(default_factory=list)  # survey and triage: rows with a note and no decision
     archive_checked: bool = True  # False: recover.py could not compare what was extracted with the archive's own index
     other_items: int = 0  # in the volumes, after dedup: tasks, notes and other items recover.py read
+    left_out: dict[str, int] = field(default_factory=dict)  # --only: {type: items of it left out}, extra copies included
+    types_known: bool = True  # False: readpst's files could not be matched with their Outlook classes
     skipped_non_mail: int = 0
     rtf_fallbacks: int = 0
     render_fallbacks: int = 0  # messages shown unformatted or header-only because rendering failed
@@ -636,11 +638,11 @@ _APPENDIX_WIDTHS: dict[bool, list[float]] = {
 # (Pages column shown, Folder column shown). The table is fixed-layout, so
 # each set has to name every column it has and add up to 100.
 _INDEX_WIDTHS: dict[tuple[bool, bool], list[float]] = {
-    # #    Pages  Date  From  To    Subject Folder Att.  Pict.
-    (True, True): [3.5, 12.5, 9.7, 13, 17, 26.3, 11, 3.5, 3.5],
-    (True, False): [3.5, 12.5, 9.7, 15, 19, 33.3, 3.5, 3.5],
-    (False, True): [3.5, 9.7, 16, 20.5, 31.3, 12, 3.5, 3.5],
-    (False, False): [3.5, 9.7, 18, 22.5, 39.3, 3.5, 3.5],
+    # #    Pages  Type  Date  From  To    Subject Folder Att.  Pict.
+    (True, True): [3.5, 12.5, 6, 9.7, 12, 15.5, 23.3, 10.5, 3.5, 3.5],
+    (True, False): [3.5, 12.5, 6, 9.7, 14, 17.5, 29.8, 3.5, 3.5],
+    (False, True): [3.5, 6, 9.7, 15, 19, 28.3, 11.5, 3.5, 3.5],
+    (False, False): [3.5, 6, 9.7, 17, 21, 35.8, 3.5, 3.5],
 }
 
 # Exceptions table, same idea: Msg., [Page], Volume, Date, Attachment, Size, Type, Reason.
@@ -697,7 +699,7 @@ def _index_rows(bundles: list[MessageBundle], plan: Plan, options: Options) -> l
                 "from": _names(m.from_addr),
                 "to": _names(m.to_addrs, INDEX_RECIPIENT_LIMIT),
                 "subject": m.subject or "(no subject)",
-                "kind": m.kind,
+                "type": contenttypes.label(m),
                 "folders": _folder_text(b),
                 "attachments": len(b.attachments),
                 "images": has_picture(b),
@@ -734,6 +736,8 @@ def build_index_html(
         common_folder=folder,
         col_widths=_INDEX_WIDTHS[(options.stamp_bates, folder is None)],
         images_flagged=sum(1 for b in bundles if has_picture(b)),
+        has_invites=any(contenttypes.label(b.model) == "Invite" for b in bundles),
+        invitations_unknown=contenttypes.may_hide_invitations(b.model for b in bundles),
         appendix_volumes=_appendix_volume_rows(plan, options),
         appendix_rows=_appendix_index_rows(bundles, plan, options),
         appendix_widths=_APPENDIX_WIDTHS[options.stamp_bates],
@@ -957,6 +961,7 @@ def build_start_here_html(options: Options, stats: Any, plan: Plan | None) -> st
         appendix_over=options.appendix_over,
         largest=survey.start_here_context(st.page_budget),
         search=searchreport.context(options.search_report),
+        only=contenttypes.context(options.only, st.left_out, st.types_known),
     )
 
 
@@ -993,6 +998,7 @@ def build_start_here_triage_html(options: Options, stats: Any, plan: Plan | None
         build_summary=build.summary(),
         order=options.order,
         search=searchreport.context(options.search_report),
+        only=contenttypes.context(options.only, st.left_out, st.types_known),
     )
 
 

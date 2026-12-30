@@ -21,7 +21,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from . import build, render, searchreport
+from . import build, contenttypes, render, searchreport
 from .model import AttachmentSize, MessageBundle, Options, PageBudget, Plan, TypeTotal, WhatIf
 
 SURVEY_PDF_NAME = "Attachment survey.pdf"
@@ -507,6 +507,7 @@ def build_survey_html(options: Options, budget: PageBudget, stats: Any = None) -
         counts={"uncleaned": get("uncleaned", []), "shortages": get("shortages", []), "archive_checked": get("archive_checked", True), "decisions_unmatched": get("decisions_unmatched", []), "decisions_undecided": get("decisions_undecided", [])},
         csv_name=SURVEY_CSV_NAME,
         search=searchreport.context(options.search_report),
+        only=contenttypes.context(options.only, get("left_out", {}), get("types_known", True)),
     )
 
 

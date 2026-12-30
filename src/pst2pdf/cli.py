@@ -21,7 +21,7 @@ from dataclasses import dataclass, replace
 from datetime import date, datetime
 from pathlib import Path
 
-from . import __version__, archives, assemble, build, decisions, extract, messagelist, natives, organize, parse, recover, render, report, resources, searchreport, survey, wordlist
+from . import __version__, archives, assemble, build, contenttypes, decisions, extract, messagelist, natives, organize, parse, recover, render, report, resources, searchreport, survey, wordlist
 from . import calendar as icscal
 from .model import (
     AppendixItem,
@@ -115,6 +115,8 @@ def parse_tree(extract_root: Path, stats: dict) -> list[MessageModel]:
     stats["incomplete"] = [r for r in items["not_shown"] if r.get("problem")]
     stats["contacts"] = [r for r in items["not_shown"] if r.get("contact")]
     stats["skipped_non_mail"] += len(stats["contacts"])
+    known = items.get("files") or {}
+    stats["types_known"] = True
     # readpst wraps everything in one directory named after the archive; that
     # name means nothing to the reader, so folder paths start below it.
     children = [c for c in extract_root.iterdir() if c.is_dir()]
@@ -128,6 +130,10 @@ def parse_tree(extract_root: Path, stats: dict) -> list[MessageModel]:
         try:
             if suffix == ".eml":
                 models.append(parse.parse_eml(path, folder=folder))
+                if found := known.get(path.relative_to(extract_root).as_posix()):
+                    models[-1].node_id, models[-1].message_class = found
+                elif not recover.FILE_NAME_RE.match(path.name):
+                    stats["types_known"] = False
             elif suffix == ".ics":
                 models.append(icscal.parse_ics(path, folder=folder))
                 stats["calendar_items"] += 1
@@ -160,6 +166,24 @@ class _Pending:
 
     seq: int
     out: Path
+
+
+def _limit_to(models: list[MessageModel], options: Options, stats: dict) -> tuple[list[MessageModel], list[organize.Organized]]:
+    """--only: (the items of the chosen types, the others with their copies
+    merged, for the message list)."""
+    chosen, others = contenttypes.split(models, options.only)
+    stats["left_out"] = contenttypes.count(others)
+    if not chosen:
+        unread = len(stats["unread"]) + len(stats["not_shown"])
+        raise contenttypes.NothingSelected(
+            f"the archive holds no {contenttypes.names(options.only)} that could be read, so nothing was written.\n"
+            f"It holds {contenttypes.describe(stats['left_out']) or 'nothing else either'}"
+            + (f", and {unread:,} item{'' if unread == 1 else 's'} that could not be read or shown" if unread else "") + "."
+        )
+    # What is missing from an item only matters when the item is in the volumes.
+    gone = {m.node_id for m in others if m.node_id}
+    stats["incomplete"] = [r for r in stats["incomplete"] if r["id"] not in gone]
+    return chosen, organize.deduplicate(others, enabled=options.dedup_messages)
 
 
 def _header_origin(entry: organize.Organized, seq: int, options: Options) -> dict:
@@ -323,6 +347,7 @@ def _apply_decisions(entries, options: Options, stats: dict) -> dict[str, decisi
                 f"{len(stopping):,} row{'' if one else 's'} of the decisions file matched no attachment, so what "
                 f"{'it was' if one else 'they were'} meant to leave out would have been produced. No volumes were written.\n"
                 + "".join(f"  {line}\n" for line in lines)
+                + ("Only messages of the types --only names were searched. " if options.only else "")
                 + f"Correct the file and run again. If this is expected (one decisions file for several archives, say), "
                 f"add {decisions.OVERRIDE}."
             )
@@ -778,6 +803,10 @@ def build_volumes(extract_root: Path, output_dir: Path, options: Options, work: 
 
     stage("Reading messages")
     models = parse_tree(extract_root, stats)
+    stats["left_out"] = {}
+    left_out: list[organize.Organized] = []
+    if options.only:
+        models, left_out = _limit_to(models, options, stats)
     stats["messages_found"] = len(models)
     stats["rtf_fallbacks"] = sum(1 for m in models if m.had_rtf_body)
 
@@ -877,7 +906,7 @@ def build_volumes(extract_root: Path, output_dir: Path, options: Options, work: 
         wordlist.write([e.model for e in entries], output_dir)
         messagelist.write(
             entries, bundles, plan, options, output_dir, stats["render_failures"], stats["unread"],
-            [*stats["incomplete"], *stats["not_shown"], *stats["contacts"]],
+            [*stats["incomplete"], *stats["not_shown"], *stats["contacts"]], left_out,
         )
         if options.keep_natives:
             natives.write_kept(bundles, output_dir)
@@ -1018,6 +1047,7 @@ def build_parser() -> argparse.ArgumentParser:
     layout.add_argument("--survey", action="store_true", help=f"count pages only: lay out messages and convert attachments as a full run would, then write '{survey.SURVEY_PDF_NAME}' and '{survey.SURVEY_CSV_NAME}' (every attachment, largest first) instead of volumes; --terms, --patterns and --keep-natives are ignored")
 
     content = parser.add_argument_group("content")
+    content.add_argument("--only", type=contenttypes.parse_list, default=[], metavar="TYPES", help=f"include only these kinds of content, separated by commas: {', '.join(contenttypes.TYPES)} ('calendar' covers meeting invitations and replies, 'other' tasks, notes and the rest); START HERE counts what was left out and the message list names it (default: everything)")
     content.add_argument("--no-dedup-messages", dest="dedup_messages", action="store_false", help="keep every copy of a duplicated message or calendar item")
     content.add_argument("--no-dedup-attachments", dest="dedup_attachments", action="store_false", help="repeat identical attachments in full instead of cross-referencing")
     content.add_argument("--no-convert-attachments", dest="convert_attachments", action="store_false", help="placeholder pages instead of converted attachments")
@@ -1060,6 +1090,7 @@ def options_from_args(args: argparse.Namespace) -> Options:
         patterns=[p.strip().lower() for p in args.patterns.split(",") if p.strip()],
         student_id_regex=args.student_id_regex,
         overlay=_parse_overlay(args.overlay),
+        only=args.only,
         survey=args.survey,
         triage=args.triage,
         jobs=args.jobs,
@@ -1277,7 +1308,7 @@ def main(argv: list[str] | None = None) -> int:
     except extract.ExtractError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
-    except decisions.Unmatched as exc:
+    except (decisions.Unmatched, contenttypes.NothingSelected) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     except Exception as exc:
@@ -1300,6 +1331,10 @@ def main(argv: list[str] | None = None) -> int:
         _print_triage_summary(stats)
     else:
         _print_volume_summary(stats)
+    if options.only:
+        print(f"Limited by --only to {contenttypes.names(options.only)}. Left out: {contenttypes.describe(stats['left_out']) or 'nothing'}")
+        if contenttypes.context(options.only, stats["left_out"], stats["types_known"])["invitations_unknown"]:
+            print("Meeting invitations could not be told from email in this archive, so they are treated as email")
     if stats.get("decisions_unmatched"):
         print(f"Decision rows that matched no attachment: {len(stats['decisions_unmatched']):,}")
         for line in stats["decisions_unmatched"]:

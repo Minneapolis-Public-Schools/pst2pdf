@@ -9,6 +9,7 @@
   largest (None or survey.start_here_context() dict; attachment names are
   fine here because START HERE is kept back), search (None or
   searchreport.context(), for _search.html).
+  only (None or contenttypes.context(), for _only.html).
   Nothing here may name a pre-marked term.
 -#}
 {% extends "_base.html" %}
@@ -44,7 +45,7 @@
   <ul class="files">
     <li><strong>{{ counts.volumes }} volume{{ "" if counts.volumes == 1 else "s" }}</strong>
       ({% for v in volumes %}{{ v.name }}.pdf{% if not loop.last %}, {% endif %}{% endfor %}).
-      Every message and its attachments, in order, as one PDF per volume. Each message is a bookmark
+      Every message{% if only %} of the types this run was limited to{% endif %} and its attachments, in order, as one PDF per volume. Each message is a bookmark
       in Acrobat&rsquo;s side panel
       {%- if bates %}, and every page carries a number in its bottom-right corner, such as
       {{ counts.example_label }}{% endif %}. {{ first_volume }} opens with an index of every message
@@ -87,11 +88,12 @@
   <h2>What this run found</h2>
   {%- include "_source.html" %}
   {%- include "_build.html" %}
+  {%- include "_only.html" %}
   <p class="found">Messages: {{ counts.messages | thousands }} in the volumes
     {%- if counts.calendar_items %}, of which {{ counts.calendar_items | thousands }} {{ "is a calendar item" if counts.calendar_items == 1 else "are calendar items" }}{% endif %}.
     {%- include "_other_items.html" %}
     {%- if counts.messages_found and counts.messages_found != counts.messages %}
-    The archive held {{ counts.messages_found | thousands }}. {{ counts.duplicates_removed | thousands }}
+    The archive held {{ counts.messages_found | thousands }}{% if only %} of the chosen types{% endif %}. {{ counts.duplicates_removed | thousands }}
     {{ "was an extra copy" if counts.duplicates_removed == 1 else "were extra copies" }} of the same message or calendar item
     (exported from more than one mailbox or folder) and {{ "is" if counts.duplicates_removed == 1 else "are" }} shown once.
     {%- endif %}

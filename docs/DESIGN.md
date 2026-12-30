@@ -296,7 +296,7 @@ Letter size, the same font as messages, `font-variant-ligatures: none`,
   pointer. It quotes no page numbers, so it is rendered before planning.
   The index and the bookmarks still number items.
 * `render_index(bundles, plan, options, out) -> Path`: table of seq, Bates
-  range, date, from, to, subject, folder(s), attachment count, image flag.
+  range, type (`contenttypes.label`), date, from, to, subject, folder(s), attachment count, image flag.
   Landscape is acceptable. Repeat the header row on each page. With
   `stamp_bates` off the Bates column is dropped and the widths in
   `report._INDEX_WIDTHS` redistribute, because there is no printed number for
@@ -342,11 +342,26 @@ Letter size, the same font as messages, `font-variant-ligatures: none`,
   `load_report(tree)` returns to `cli.parse_tree`. A row with `problem` is
   about an item that has its page but lacks something: `cli` counts those
   items in `messages_incomplete`, never in `messages_missing`.
+* `ReadpstLog.files(tree)` gives `{path: (node ID, Outlook class)}` for the
+  files readpst wrote, worked out from the directories the log says it made and
+  the order it wrote in. It is empty unless every file and every logged item
+  agree. `recover` keeps it in the report as `files`, and `cli.parse_tree` puts
+  it in `MessageModel.node_id` and `message_class`.
 * `pstfiles.Attachments(fh)` reads the attachments of an item of a class
   libpff does not know: `of(node ID)` gives handles, `read(handle)` the
   properties. Anything damaged raises one of `pstfiles.ERRORS`.
 * `MessageModel.item_type` and `details` come from these files only. They are
   shown in the page header and count in `organize.dedup_key`.
+
+### contenttypes.py
+
+* `--only`. `type_of(model)` is `email`, `teams`, `calendar` or `other`, from
+  `message_class`, `kind` and `item_type`. `cli._limit_to` splits the parsed
+  models before dedup and numbering, so nothing after it sees the others except
+  `messagelist.write(left_out=…)`. It raises `NothingSelected` (exit status 2)
+  when none are left.
+* `context()` feeds `_only.html` on START HERE and the survey. What was left
+  out never goes in a volume.
 
 ### messagelist.py
 
@@ -408,7 +423,7 @@ Letter size, the same font as messages, `font-variant-ligatures: none`,
   both. Planning still numbers every page, nothing is printed, and `report`
   leaves the numbers out of the index, the exceptions table and the
   cross-references. Outline: volume root → one entry per
-  message titled `"{seq:04d} · {date:%Y-%m-%d %H:%M}"` (never subject or
+  message titled `"{seq:04d} · {date:%Y-%m-%d %H:%M} · {type}"` (never subject or
   names) with child entries `"Attachment n"`. Document metadata: Title =
   `f"{options.request_id} — Volume NN of MM"`, Producer = `pst2pdf x.y`, no
   Author, no Subject, no Keywords. Fill `Volume.page_count` and return the
@@ -419,7 +434,7 @@ Letter size, the same font as messages, `font-variant-ligatures: none`,
   the appendix volumes, `Attachments 01 of 02.pdf`, with the same stamping,
   page labels, Title-only metadata and page-count checks as `write_volumes`.
   Outline: volume root → one entry per item titled
-  `"Item 14 · message 0012 · 2024-03-15 09:12"` (the first carrying message),
+  `"Item 14 · message 0012 · 2024-03-15 09:12 · Email"` (the first carrying message),
   never the filename.
 
 ### premark.py

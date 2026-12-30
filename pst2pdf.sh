@@ -66,6 +66,10 @@ Layout:
                          Ignores --terms, --patterns and --keep-natives
 
 Content:
+      --only TYPES            Include only these kinds of content, separated by commas:
+                              email, teams, calendar (meeting invitations and replies too),
+                              other (tasks, notes and the rest). START HERE counts what was
+                              left out, and the message list names it
       --no-dedup-messages     Keep every copy of a duplicated message or calendar item
       --no-dedup-attachments  Repeat identical attachments in full instead of cross-referencing
       --no-convert-attachments  Do not convert attachments to PDF pages (one naming page each)
@@ -150,7 +154,7 @@ main() {
         case "$1" in
             -h|--help) usage; exit 0 ;;
             --zip) ZIP=1; shift ;;
-            --order|--bates-prefix|--bates-start|--volume-pages|--patterns|--student-id-regex|--withheld-by)
+            --order|--bates-prefix|--bates-start|--volume-pages|--patterns|--student-id-regex|--withheld-by|--only)
                 need_arg "$@"; PASS+=("$1" "$2"); shift 2 ;;
             --terms) need_arg "$@"; TERMS=$2; shift 2 ;;
             --decisions) need_arg "$@"; DECISIONS=$2; shift 2 ;;
@@ -280,8 +284,9 @@ main() {
     # the production run), revision 6 the --triage run (an older image
     # refuses the flag), revision 7 --withheld-by and the DOC- Bates prefix
     # (the same), revision 8 --search-report (the same), revision 9 libpff
-    # (without it calendar items show no organizer or attendees). Images from
-    # before the label have none, which reads as 0.
+    # (without it calendar items show no organizer or attendees), revision 10
+    # --only (an older image refuses the flag). Images from before the label
+    # have none, which reads as 0.
     SOURCE=$(source_fingerprint)
     UPDATED=0
     IMAGE_REVISION=$(sed -n 's/^LABEL pst2pdf.image-revision="\([0-9]*\)".*/\1/p' "$SCRIPT_DIR/Dockerfile")

@@ -63,15 +63,25 @@ class ReadpstLog:
 
     ``args`` go on readpst's command line. Afterwards ``written`` holds the
     node ID of every item it wrote a file for, and ``attached`` those of
-    messages with something attached that it could not write.
+    messages with something attached that it could not write. ``files()`` says
+    which file is which item, and of what Outlook class.
+
+    readpst numbers the files of a folder in the order it writes them, and
+    each folder inside it takes a number too. The log names every directory it
+    makes and says when it is done with it.
     """
 
     _LINE_RE = re.compile(
         rb"readpst\.c\(\d+\) (?:Desc Email ID 0x[0-9a-f]+ \[d_ptr->d_id = 0x([0-9a-f]+)\]"
         rb"|(Processing (?:Contact|Email|Journal Entry|Appointment Entry)\s*$)"
         rb"|(skipping (?:contact|email|journal entry|appointment): )"
-        rb"|(write_embedded_message: pst_parse_item |Couldn't find ))"
+        rb"|(write_embedded_message: pst_parse_item |Couldn't find )"
+        rb"|(Processing Folder )"
+        rb"|about to try creating ([^\n]*)"
+        rb"|(processed item count for folder ))"
     )
+    # From the start of the line: a subject is logged too, and could hold this text.
+    _CLASS_RE = re.compile(rb"^\d+ [\w ]+ libpst\.c\(\d+\) Message class (.*?) \[\d+\]\s*$")
 
     def __init__(self, path: Path):
         self.path = path
@@ -80,19 +90,54 @@ class ReadpstLog:
         self.written: set[int] = set()
         self.attached: set[int] = set()
         self._current = 0
+        self._class = ""
+        self._open: list[list] = []  # [directory name, numbers used] from the top down
+        self._just_made = False
+        self._files: list[tuple[tuple[bytes, ...], int, int, str]] = []  # directory, number, node ID, class
+
+    def _number(self) -> int:
+        if not self._open:
+            return 0
+        self._open[-1][1] += 1
+        return self._open[-1][1]
 
     def _read(self, line: bytes) -> None:
+        if not self._class and (found := self._CLASS_RE.match(line)):  # the item's own: it comes before any attached to it
+            self._class = found.group(1).decode("ascii", "replace")
         # A message without a line break is followed by the next one on the same line.
         for m in self._LINE_RE.finditer(line):
             if m.group(1):
                 self._current = int(m.group(1), 16)
                 self.seen.add(self._current)
+                self._class, self._just_made = "", False
             elif m.group(2):
                 self.written.add(self._current)
+                self._files.append((tuple(name for name, _ in self._open), self._number(), self._current, self._class))
+                self._class = self._class or "-"  # whatever class follows is an attached message's
             elif m.group(3):
                 self.written.discard(self._current)
             elif m.group(4):
                 self.attached.add(self._current)
+            elif m.group(5):
+                self._number()
+            elif m.group(6) is not None:
+                if self._just_made:  # that name was taken, so it tries another
+                    self._open.pop()
+                self._open.append([m.group(6), 0])
+                self._just_made = True
+            elif m.group(7) and self._open:
+                self._open.pop()
+
+    def files(self, tree: Path) -> dict[str, tuple[int, str]]:
+        """{path under *tree*: (node ID, Outlook class)} for each file readpst
+        wrote; empty unless the log and the files agree on every one of them,
+        since one number off would give every later file its neighbor's class."""
+        there = {p.relative_to(tree).with_suffix("").as_posix(): p for p in tree.rglob("*")
+                 if p.suffix in (".eml", ".ics", ".vcf") and p.is_file() and not FILE_NAME_RE.match(p.name)}
+        logged = {"/".join([*(os.fsdecode(n) for n in names), str(number)]): (nid, cls) for names, number, nid, cls in self._files}
+        if len(logged) != len(self._files) or logged.keys() != there.keys():
+            return {}
+        return {there[key].relative_to(tree).as_posix(): found for key, found in logged.items()}
 
     def _drain(self, fd: int, end: bytes) -> None:
         with open(fd, "rb") as pipe:
@@ -389,7 +434,7 @@ def build(item, named: dict, depth: int = 0, stored: tuple[list[bytes], list[str
     bodies, extra = _body(item, props)
     files, problems = stored or _attachments(item, named, depth)
 
-    header = {"type": label, "details": details}
+    header = {"type": label, "details": details, "class": message_class}
     lines = [f"{ITEM_HEADER}: {base64.b64encode(json.dumps(header).encode()).decode()}"] if depth == 0 else []
     lines += [f"From: {sender}"] if sender else []
     lines += [f"{name}: {value}" for name, value in recipients.items() if value]
@@ -556,7 +601,8 @@ def report_path(tree: Path) -> Path:
 
 
 def load_report(tree: Path) -> dict:
-    """{"checked": bool, "not_shown": [row, …]}. A row with "problem" is about
+    """{"checked": bool, "not_shown": [row, …], "files": {path: [node ID,
+    Outlook class]}}, the last only when readpst's files are known. A row with "problem" is about
     an item that has its page but lacks something. A tree nothing was reported
     about (a test's, not a run's) counts as checked."""
     try:
@@ -568,6 +614,9 @@ def load_report(tree: Path) -> dict:
 def recover(pst_path: Path, tree: Path, seen: ReadpstLog) -> dict:
     """Write what readpst left out under *tree*, and the report beside it.
     Never raises: what could not be recovered or checked is in the report."""
+    classes = seen.files(tree)
+    if seen.written and not classes:
+        log.warning("readpst's log does not match its files, so meeting invitations cannot be told from email")
     files = sum(1 for p in tree.rglob("*") if p.suffix in (".eml", ".ics", ".vcf") and p.is_file())
     lines: list[dict] = []
     # The log and the files must agree, or an item could be missed or shown twice.
@@ -606,6 +655,8 @@ def recover(pst_path: Path, tree: Path, seen: ReadpstLog) -> dict:
             not_shown.append({"id": nid, "folder": "", "shown": False, "type": OTHER_LABEL,
                               "reason": f"it could not be read from the archive (item {nid:#x})"})
     result = {"checked": checked and listed is not None, "not_shown": not_shown}
+    if classes:
+        result["files"] = classes
     report_path(tree).write_text(json.dumps(result), "utf-8")
     shown = sum(1 for r in rows if r["shown"] and not r.get("problem"))
     if shown or not_shown:

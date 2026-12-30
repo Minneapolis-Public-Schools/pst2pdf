@@ -39,7 +39,7 @@
   <ul class="files">
     <li><strong>{{ counts.volumes }} triage volume{{ "" if counts.volumes == 1 else "s" }}</strong>
       ({% for v in volumes %}{{ v.name }}.pdf{% if not loop.last %}, {% endif %}{% endfor %}).
-      Every message, in order, with an index at the front of {{ first_volume }}. Where a message had an attachment,
+      Every message{% if only %} of the types this run was limited to{% endif %}, in order, with an index at the front of {{ first_volume }}. Where a message had an attachment,
       a one-page note names the file it was saved as, such as A0001. The pages are not numbered.</li>
     <li><strong>{{ natives_dir }}</strong>: {{ files | thousands }} file{{ "" if files == 1 else "s" }} ({{ total_size }}),
       each attachment once, exactly as it was sent. Each name starts with the file&rsquo;s ID. They are not redacted.</li>
@@ -68,9 +68,10 @@
   <h2>What this run found</h2>
   {%- include "_source.html" %}
   {%- include "_build.html" %}
+  {%- include "_only.html" %}
   <p class="found">Messages: {{ counts.messages | thousands }}
     {%- if counts.messages_found and counts.messages_found != counts.messages %}
-    ({{ counts.messages_found | thousands }} in the archive, {{ counts.duplicates_removed | thousands }}
+    ({{ counts.messages_found | thousands }} in the archive{% if only %} of the chosen types{% endif %}, {{ counts.duplicates_removed | thousands }}
     {{ "an extra copy" if counts.duplicates_removed == 1 else "extra copies" }} shown once){% endif %}.
     Order:
     {%- if order == "thread" %} grouped by conversation, oldest conversation first.

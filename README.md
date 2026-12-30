@@ -172,6 +172,8 @@ Layout:
     --survey            Count pages only, with no volumes (see below)
 
 Content:
+    --only TYPES              Include only these kinds of content, separated by commas:
+                              email, teams, calendar, other (see below)
     --no-dedup-messages       Keep every copy of a duplicated message or calendar item
     --no-dedup-attachments    Repeat identical attachments in full
     --no-convert-attachments  A page naming each attachment instead of converting it
@@ -375,7 +377,8 @@ output/
   what reached the volumes, so a message that could not be read or shown has a
   row whose status begins `NOT IN THE VOLUMES`, and so does each contact. When
   a message is in the volumes but something attached to it is not, an extra row
-  says `In the volumes, but incomplete` and names what is missing. A production
+  says `In the volumes, but incomplete` and names what is missing. With `--only`
+  it also lists what was left out. A production
   run writes it; `--triage` and `--survey` do not. With `--no-bates` it gives the
   volume and the page of that PDF, but no page numbers.
 * **Tasks, sticky notes, journal entries, posts, Teams messages** and other
@@ -483,13 +486,19 @@ output/
 * **Deleted mail.** Messages in the archive’s Deleted Items folder, and in
   folders under it, are included like any others. The index names the folder
   each message came from.
+* **What each item is.** The index has a Type column, and each message’s
+  bookmark in Acrobat ends with the same word (`0012 · 2024-03-15 09:12 ·
+  Teams`): Email, Teams, Calendar, Invite (a meeting invitation, a reply to
+  one, or a cancellation), Task, Note, and so on. If the archive does not show
+  which emails are meeting invitations, those are listed as Email and the
+  index says so.
 * **Duplicates.** A message found in more than one folder appears once, when
   every copy carries the same attachments. If a copy has a file another lacks,
   or a different version of it, each version stays. An
   attachment identical to an earlier one is replaced by a one-page note
   pointing to the first copy’s pages.
-* **Bookmarks and metadata carry no content.** Bookmarks are message numbers
-  and dates only. Links in bodies are rendered as visible text, never as link
+* **Bookmarks and metadata carry no content.** Bookmarks are message numbers,
+  dates, and the type of item only. Links in bodies are rendered as visible text, never as link
   annotations. Image alt text is dropped. Nothing is embedded. What an
   attached PDF can still hold out of sight is listed under “No hidden
   channels” above.
@@ -544,6 +553,44 @@ with no query stops the run before extraction.
 The query often names people, so it appears only on pages that are kept
 back: START HERE, the survey and the manifest. It is never printed on a
 volume or in a PDF title.
+
+## Only some kinds of content (`--only`)
+
+`--only` limits a run to the kinds of content you name, separated by commas:
+
+```
+./pst2pdf.sh --only teams archive.pst "Request 2026-0001"
+./pst2pdf.sh --only email,calendar archive.pst "Request 2026-0001"
+```
+
+* **`email`**: ordinary messages, with bounces and read receipts.
+* **`teams`**: Teams messages and Teams meeting records.
+* **`calendar`**: calendar items, and the invitations, replies and
+  cancellations that arrive as mail.
+* **`other`**: tasks, notes, journal entries, posts and anything else that
+  gets a page.
+
+Attachments follow the message that carried them. It works with `--survey` and
+`--triage` too.
+
+START HERE says what the run was limited to and counts what it left out, by
+kind. The message list has a row for each of those items, with a status that
+begins `Left out`. No volume mentions any of it, because it would tell a
+requester how much was collected. An item that could not be read is always
+reported, whatever its kind. A run that finds nothing of the chosen kinds
+stops and says what the archive does hold.
+
+Before you combine it with other options or runs:
+
+* Two runs on one archive do not know about each other. Give the second a
+  `--bates-start` after the last page of the first, and expect a file attached
+  in both to appear in full in both.
+* `--decisions` looks only at the messages that are included. A row for a file
+  that only other messages carried matches nothing, which stops the run, and
+  `latest` keeps the latest copy among the included messages.
+* An invitation looks like email once it is extracted, so the tool tells them
+  apart by the type Outlook recorded. If it cannot match that record with the
+  extracted files, it treats invitations as email, and START HERE says so.
 
 ## Long attachments (`--appendix-over`)
 
