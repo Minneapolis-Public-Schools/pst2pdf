@@ -62,7 +62,7 @@ ending it. Override the entrypoint to run the test suite
 conversion. The Dockerfile’s `pst2pdf.image-revision` label (1: tini, 2: the
 CJK font, 3: the emoji font, 4: a font cache that stays valid, 5: stable
 readpst meeting .ics attachments, 6: `--triage`, 7: `--withheld-by` and the
-`DOC-` prefix, 8: `--search-report`, 9: libpff, 10: `--only`, 11: `--teams-transcript`) is compared with the image’s, and the wrapper rebuilds any older
+`DOC-` prefix, 8: `--search-report`, 9: libpff, 10: `--only`, 11: Teams transcripts, 12: `--no-teams-transcript`) is compared with the image’s, and the wrapper rebuilds any older
 image. Bump it whenever an existing image must not be reused. The wrapper
 also labels every image it builds with `pst2pdf.source`, a fingerprint of
 `src/` (bytecode aside), the Dockerfile and `pyproject.toml`
@@ -376,8 +376,8 @@ says so. What was left out is counted on START HERE and the survey, listed in
 the message list as `Left out`, and never mentioned in a volume. Unreadable
 items are reported whatever their kind.
 
-`--teams-transcript` (**chats.py**, off by default) shows Teams messages as one
-section for each chat and local day. A section is an entry like a message, with
+Teams messages are shown as transcripts (**chats.py**), one section for each
+chat and local day, unless `--no-teams-transcript`. A section is an entry like a message, with
 the messages in `MessageModel.parts`, so numbering, decisions and the appendix
 need no special case; anything naming an attachment’s message must use
 `chats.carrier`. Group only by the chat ID (0x366B), never by people:
@@ -527,7 +527,7 @@ pst2pdf/
 │   ├── messagelist.py    # the message list CSV
 │   ├── convert.py  report.py  wordlist.py  assemble.py  premark.py
 │   ├── survey.py         # page budget: START HERE’s largest attachments, --survey
-│   ├── chats.py          # --teams-transcript: one section for each chat and day
+│   ├── chats.py          # Teams transcripts: one section for each chat and day
 │   ├── contenttypes.py   # --only: email, teams, calendar, other
 │   ├── decisions.py      # --decisions: the reviewers’ per-attachment decisions (latest, omit)
 │   ├── searchreport.py   # --search-report: the Purview query from the export’s Summary CSV

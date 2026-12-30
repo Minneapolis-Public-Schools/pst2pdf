@@ -1150,7 +1150,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     layout = parser.add_argument_group("layout")
     layout.add_argument("--order", choices=["thread", "chrono", "folder"], default="thread", help="message order (default: thread)")
-    layout.add_argument("--teams-transcript", action="store_true", help="show Teams messages as transcripts, one section for each chat and day with every message in time order and its attachments behind it, instead of a page for each message; a message with no chat recorded keeps its own page")
+    layout.add_argument("--no-teams-transcript", dest="teams_transcript", action="store_false", help="give each Teams message a page of its own (default: transcripts, one section for each chat and day with every message in time order and its attachments behind it; a message with no chat recorded has its own page either way)")
     layout.add_argument("--no-bates", dest="stamp_bates", action="store_false", help="leave the pages unnumbered: no Bates stamp in the footer, and no page references in the index, the exceptions table or the cross-reference pages")
     layout.add_argument("--bates-prefix", default="DOC-", help="page number prefix (default: DOC-)")
     layout.add_argument("--bates-start", type=int, default=1, help="first page number (default: 1)")

@@ -86,7 +86,7 @@ class RunStats:
     decisions_undecided: list[str] = field(default_factory=list)  # survey and triage: rows with a note and no decision
     archive_checked: bool = True  # False: recover.py could not compare what was extracted with the archive's own index
     other_items: int = 0  # in the volumes, after dedup: tasks, notes and other items recover.py read
-    chat_sections: int = 0  # --teams-transcript: sections, one for each chat and day (more for a very long one)
+    chat_sections: int = 0  # Teams transcripts: sections, one for each chat and day (more for a very long one)
     chat_messages: int = 0  # the messages in them
     chat_unknown: int = 0  # Teams messages with no chat or no date recorded, on pages of their own
     left_out: dict[str, int] = field(default_factory=dict)  # --only: {type: items of it left out}, extra copies included

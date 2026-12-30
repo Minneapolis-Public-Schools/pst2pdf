@@ -1,4 +1,4 @@
-"""--teams-transcript: one section for each chat and day, with every message in it exactly once."""
+"""Teams transcripts: one section for each chat and day, with every message in it exactly once."""
 
 from __future__ import annotations
 
@@ -103,7 +103,7 @@ def _rows(out: Path) -> list[dict]:
 
 def _run(tmp_path, **kw):
     out = tmp_path / "out"
-    return cli.build_volumes(tmp_path / "in", out, _options(teams_transcript=True, **kw), tmp_path / "work"), out
+    return cli.build_volumes(tmp_path / "in", out, _options(**kw), tmp_path / "work"), out
 
 
 def _mixed(root: Path) -> list[str]:
@@ -151,13 +151,19 @@ def test_every_message_is_shown_once_for_real(tmp_path):
             assert int(row["pages"]) >= 1
 
 
-def test_without_the_option_each_message_has_its_own_page(tmp_path, fake):
+def test_with_the_transcripts_off_each_message_has_its_own_page(tmp_path, fake):
     marks = _mixed(tmp_path / "in")
     out = tmp_path / "out"
-    stats = cli.build_volumes(tmp_path / "in", out, _options(), tmp_path / "work")
+    stats = cli.build_volumes(tmp_path / "in", out, _options(teams_transcript=False), tmp_path / "work")
     _once(out, marks)
     assert stats["messages"] == 16 and stats["chat_sections"] == stats["chat_unknown"] == 0
     assert len({r["message"] for r in _rows(out)}) == 16
+
+
+def test_transcripts_are_the_default():
+    args = cli.build_parser().parse_args(["a.pst", "out"])
+    assert cli.options_from_args(args).teams_transcript
+    assert not cli.options_from_args(cli.build_parser().parse_args(["a.pst", "out", "--no-teams-transcript"])).teams_transcript
 
 
 # -- sections ------------------------------------------------------------------------
@@ -323,7 +329,7 @@ def test_decisions_and_triage_work_on_the_messages(tmp_path, fake):
     assert stats["attachments_withheld"] == 2
     details = [r["attachment_details"] for r in _rows(out)]
     assert ["ithheld" in d for d in details] == [True, True, False]
-    stats = cli.build_volumes(root, tmp_path / "triage", _options(teams_transcript=True, triage=True), tmp_path / "work2")
+    stats = cli.build_volumes(root, tmp_path / "triage", _options(triage=True), tmp_path / "work2")
     index = next((tmp_path / "triage").glob("Attachment index*.csv")).read_bytes().decode("utf-8-sig")
     assert [r["first_message_date"][11:16] for r in csv.DictReader(io.StringIO(index))] == ["12:00", "12:01", "12:02"]
 

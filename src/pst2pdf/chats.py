@@ -1,5 +1,5 @@
-"""``--teams-transcript``: Teams messages as transcripts, one section for each
-chat and day, instead of a page for each message.
+"""Teams messages as transcripts, one section for each chat and day, instead of
+a page for each message (``--no-teams-transcript``).
 
 A section is an ``Organized`` entry like any other. Its model stands for the
 whole section and carries every attachment, so volumes, page numbers,
