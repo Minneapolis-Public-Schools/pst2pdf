@@ -764,6 +764,7 @@ def _add_item_header(model: MessageModel, raw: bytes) -> None:
         return
     item = json.loads(base64.b64decode(value))
     model.message_class = item.get("class", "")
+    model.chat_id = item.get("chat", "")
     model.node_id = int(re.match(r"item-([0-9a-f]+)", model.source.name).group(1), 16)
     if item["type"] == "Message":  # mail like any other, from a folder readpst does not visit
         return

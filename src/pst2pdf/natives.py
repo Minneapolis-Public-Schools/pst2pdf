@@ -18,7 +18,7 @@ import io
 import re
 from pathlib import Path
 
-from . import survey
+from . import chats, survey
 from .model import MessageBundle, NativeFile
 
 NATIVES_DIR_NAME = "Original attachments - DO NOT RELEASE"
@@ -218,8 +218,9 @@ def build_index_csv(files: list[NativeFile], bundles: list[MessageBundle], rules
     writer.writerow(INDEX_COLUMNS)
     for nf in files:
         seqs = sorted({seq for seq, _ in nf.carriers})
-        first = by_seq[seqs[0]].model
-        dates = [by_seq[s].model.date for s in seqs if by_seq[s].model.date is not None]
+        carriers = [chats.carrier(by_seq[s].model, i) for s, i in sorted(nf.carriers)]
+        first = carriers[0]
+        dates = [m.date for m in carriers if m.date is not None]
         rule = by_sha.get(nf.sha256)
         row = {
             "id": nf.id,

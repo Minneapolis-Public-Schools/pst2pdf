@@ -25,8 +25,8 @@ def test_keep_natives_writes_each_shown_attachment_once_and_no_withheld_copy(tmp
 
     plan = Attachment("plan.txt", b"the plan", "text/plain")
     old = Attachment("Daily.xls", b"old copy", "application/vnd.ms-excel")
-    b1 = SimpleNamespace(seq=1, model=SimpleNamespace(attachments=[plan, old]), attachments=[entry(1, plan), entry(2, old, "withheld")])
-    b2 = SimpleNamespace(seq=2, model=SimpleNamespace(attachments=[plan]), attachments=[entry(1, plan, duplicate_of=1)])
+    b1 = SimpleNamespace(seq=1, model=SimpleNamespace(parts=[], attachments=[plan, old]), attachments=[entry(1, plan), entry(2, old, "withheld")])
+    b2 = SimpleNamespace(seq=2, model=SimpleNamespace(parts=[], attachments=[plan]), attachments=[entry(1, plan, duplicate_of=1)])
     root = natives.write_kept([b1, b2], tmp_path)
     assert root.name == "Original attachments - DO NOT RELEASE"
     assert sorted(p.name for p in root.iterdir()) == ["0001-01 plan.txt", "README.txt"]

@@ -1,0 +1,65 @@
+{#-
+  One day of a Teams chat (--teams-transcript). Context: msg (the section's
+  MessageModel), chat (chats.context()), seq and folders (triage copy only).
+  Each .msg carries data-part: render.py reads from the layout which pages it
+  is on, and a section missing one is never accepted. No body can have a class.
+-#}
+{% extends "_base.html" %}
+{% block style %}
+  .header {
+    border: 1px solid #ccc; background: #f6f6f6; border-radius: 4px;
+    padding: 8px 12px; margin-bottom: 12px;
+  }
+  .meta { font-size: 8.5pt; color: #555; margin: 0 0 4px 0; }
+  .meta .kind { font-weight: 600; }
+  .subject { font-size: 12pt; font-weight: bold; margin: 0 0 6px 0; }
+  .header table.kv td { white-space: normal; overflow-wrap: normal; }
+  .msg { border-top: 0.5px solid #ccc; padding: 5px 0 6px 0; }
+  .who { margin: 0 0 2px 0; break-after: avoid; }
+  .who .time { color: #555; font-size: 8.5pt; margin-right: 8px; white-space: nowrap; }
+  .who .sender { font-weight: bold; }
+  .who .origin { color: #555; font-size: 8.5pt; }
+  .reply, .files { color: #555; font-size: 8.5pt; margin: 0 0 2px 0; overflow-wrap: anywhere; }
+  .title { font-weight: bold; margin: 0 0 2px 0; }
+  .notice { border: 1px solid #c9b48a; background: #fbf6ea; border-radius: 4px; padding: 4px 8px; margin: 0 0 4px 0; font-size: 8.5pt; }
+  /* The same limits as message.html, for the same reasons. */
+  .body { overflow-wrap: break-word; }
+  .body p { margin: 0 0 4px 0; }
+  .body img { max-width: 100% !important; max-height: 9in !important; }
+  .body pre { white-space: pre-wrap; margin: 0; }
+  .body table { max-width: 100%; }
+{% endblock %}
+{% block body %}
+  <div class="header">
+    <p class="meta">{% if seq %}<span class="msgno">Message {{ seq }}</span> &middot; {% endif %}<span class="kind">{{ msg.subject }}</span>
+      {%- if folders %} &middot; <span class="folders">{{ "Folders" if folders|length > 1 else "Folder" }}: {{ folders | join(", ") }}</span>{% endif %}</p>
+    <p class="subject">{{ chat.day }}</p>
+    <table class="kv">
+      <tr><th>People</th><td>
+        {%- for a in chat.people %}<span class="addr">{{ a }}</span>{% if not loop.last %}, {% endif %}{% endfor -%}
+      </td></tr>
+    </table>
+    {%- if not chat.same_people %}
+    <p class="small muted" style="margin: 4px 0 0 0">Everyone who sent or received any of these messages. Not everyone received all of them.</p>
+    {%- endif %}
+  </div>
+  {%- for r in chat.rows %}
+  <div class="msg" data-part="{{ r.part }}">
+    <p class="who"><span class="time">{{ r.time }}</span> <span class="sender">{{ r.sender }}</span>
+      {%- if seq and r.copies > 1 %} <span class="origin">({{ r.copies }} copies in the archive, shown once)</span>{% endif %}</p>
+    {%- if r.reply %}
+    <p class="reply">Reply to {{ r.reply }}</p>
+    {%- endif %}
+    {%- if r.subject %}
+    <p class="title">{{ r.subject }}</p>
+    {%- endif %}
+    {%- if r.notice %}
+    <div class="notice">{{ r.notice }}</div>
+    {%- endif %}
+    <div class="body">{{ r.body | safe }}</div>
+    {%- for a in r.attachments %}
+    <p class="files">Attachment {{ a.index }} of {{ chat.total }}: {{ a.filename }} ({{ a.size | human_size }})</p>
+    {%- endfor %}
+  </div>
+  {%- endfor %}
+{% endblock %}

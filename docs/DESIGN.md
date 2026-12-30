@@ -353,6 +353,22 @@ Letter size, the same font as messages, `font-variant-ligatures: none`,
 * `MessageModel.item_type` and `details` come from these files only. They are
   shown in the page header and count in `organize.dedup_key`.
 
+### chats.py
+
+* `--teams-transcript`. `organize.organize` calls `sections(entries)` after
+  dedup. Each chat and local day becomes one `Organized` entry whose model has
+  `parts` (its messages, as entries) and all their attachments, each with
+  `Attachment.part`. Everything keyed by `seq` works on a section unchanged.
+  What names the message an attachment came with goes through `carrier`.
+* `MessageModel.chat_id` comes from recover.py: property 0x366B, else any
+  property but the body that holds an ID. It is never written to any output.
+* `chat.html` marks each message with `data-part`, `render.part_pages` reads
+  from the layout which pages each is on (`MessageBundle.part_pages`), and a
+  section that lacks one, or has text off the page, goes through
+  `cli._render_chat_fallback`: each message alone, plain text for those at
+  fault, the section again, and last the messages one by one.
+* `balanced` closes what a body leaves open, since many bodies share a page.
+
 ### contenttypes.py
 
 * `--only`. `type_of(model)` is `email`, `teams`, `calendar` or `other`, from

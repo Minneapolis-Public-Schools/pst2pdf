@@ -85,6 +85,7 @@
       here without something that was attached to {{ "it" if counts.messages_incomplete == 1 else "them" }}.</strong>
     That list says what is missing.{% endif %}
     {%- if counts.skipped_non_mail %} {{ counts.skipped_non_mail | thousands }} contact{{ " is" if counts.skipped_non_mail == 1 else "s are" }} not included.{% endif %}</p>
+  {%- include "_transcripts.html" %}
   {%- include "_shortage.html" %}
   {%- include "_unchecked.html" %}
   {%- include "_unmatched.html" %}

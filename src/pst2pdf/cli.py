@@ -21,7 +21,7 @@ from dataclasses import dataclass, replace
 from datetime import date, datetime
 from pathlib import Path
 
-from . import __version__, archives, assemble, build, contenttypes, decisions, extract, messagelist, natives, organize, parse, recover, render, report, resources, searchreport, survey, wordlist
+from . import __version__, archives, assemble, build, chats, contenttypes, decisions, extract, messagelist, natives, organize, parse, recover, render, report, resources, searchreport, survey, wordlist
 from . import calendar as icscal
 from .model import (
     AppendixItem,
@@ -233,10 +233,83 @@ def _render_fallback(
     return False
 
 
+def _render_chat_fallback(
+    entry: organize.Organized, seq: int, out: Path, options: Options, stats: dict, replies: dict, run=None
+) -> list[tuple[int, int] | None] | None:
+    """A chat section that could not be laid out as it is. Each message is
+    laid out alone to find those at fault, only they fall back to plain text
+    or to their header, and the section is tried again. If it still fails, it
+    is put together from the messages laid out alone. Returns the pages each
+    message is on (``MessageBundle.part_pages``), None when none could be shown."""
+    run = run or (lambda fn, *args: fn(*args))
+    origin = _header_origin(entry, seq, options)
+    model = entry.model
+    shown: dict[int, tuple[str, str]] = {}
+    alone: dict[int, Path] = {}
+    noted = 0
+
+    def lay_out(parts, path: Path) -> render.Rendered:
+        html = render.chat_html(model, chats.context(model, replies, shown, parts), **origin)
+        result = run(render.render_limited, html, path)
+        if set(result.parts or ()) != set(parts):
+            raise RuntimeError("a message is missing from the pages")
+        return result
+
+    for part, member in enumerate(model.parts):
+        path = out.with_name(f"{out.stem}-{part:04d}.pdf")
+        level = ""
+        while True:
+            try:
+                result = lay_out([part], path)
+            except Exception as exc:
+                log.error("message %d of the chat section %d failed (%s): %s", part + 1, seq, level or "as sent", exc or type(exc).__name__)
+                if resources.kind(exc):
+                    _note_shortage(stats, resources.kind(exc), seq, member.model)
+                if level == "header":
+                    stats["errors"] += 1
+                    break
+                level = "header" if level else "text"
+            else:
+                if not result.offpage or level:
+                    alone[part] = path
+                    noted += bool(result.offpage)
+                    stats["blocked_urls"] += result.blocked
+                    break
+                level = "offpage"
+            shown[part] = chats.fallback(member.model, level)
+        if part in alone and level == "offpage":
+            stats["offpage_fallbacks"] += 1
+        elif part in alone and level:
+            stats["render_fallbacks"] += 1
+            if level == "header":
+                stats["render_failures"].append({"message": seq, "part": part, "reason": "the message body could not be rendered"})
+    if not alone:
+        return None
+    pages: dict[int, tuple[int, int]] = {}
+    try:
+        result = lay_out(alone, out)
+        if result.offpage and not noted:
+            raise RuntimeError(f"{result.offpage} boxes outside the page")
+        render.note_offpage(result, f"message {seq}")
+        pages = result.parts
+    except Exception as exc:
+        log.warning("chat section %d is put together from its messages laid out one by one: %s", seq, exc or type(exc).__name__)
+        _concat_pdfs(list(alone.values()), out)
+        at = 0
+        for part, path in alone.items():
+            count = pdf_page_count(path)
+            pages[part] = (at, at + count - 1)
+            at += count
+    return [pages.get(part) for part in range(len(model.parts))]
+
+
 def _render_messages(
-    entries: list[organize.Organized], work: Path, jobs: int, options: Options, stats: dict
+    entries: list[organize.Organized], work: Path, jobs: int, options: Options, stats: dict, part_pages: dict | None = None
 ) -> dict[int, Path]:
-    """Render every message page through the pool; returns seq -> PDF path."""
+    """Render every message page through the pool; returns seq -> PDF path.
+    *part_pages* is filled for chat sections: seq -> the pages of each message."""
+    part_pages = {} if part_pages is None else part_pages
+    replies = chats.reply_targets(entries)
     # Not a name an attachment could guess: LibreOffice is kept out of here
     # (confine.py), and where a kernel cannot do that, this still is in the way.
     out_dir = work / f"messages-{secrets.token_hex(8)}"
@@ -250,7 +323,22 @@ def _render_messages(
 
     def page(seq: int) -> str:
         entry = entries[seq - 1]
+        if entry.model.parts:
+            return render.chat_html(entry.model, chats.context(entry.model, replies), **_header_origin(entry, seq, options))
         return render.build_html(entry.model, **_header_origin(entry, seq, options))
+
+    def fall_back(job: _Pending, offpage: bool = False, run=None) -> bool:
+        entry = entries[job.seq - 1]
+        if entry.model.parts:
+            pages = _render_chat_fallback(entry, job.seq, job.out, options, stats, replies, run)
+            if pages is None:  # each message is counted as an error already
+                return False
+            part_pages[job.seq] = pages
+            return True
+        if _render_fallback(entry, job.seq, job.out, options, stats, offpage=offpage, run=run):
+            return True
+        stats["errors"] += 1
+        return False
 
     def finish(fut: Future, last: bool = False) -> None:
         job = pending.pop(fut)
@@ -266,17 +354,20 @@ def _render_messages(
             log.error("failed to render message %d: %s", job.seq, exc or type(exc).__name__)
             # Fallbacks are rare, so they render inline in the parent, except
             # where the parent could be killed for the memory they take.
-            if not _render_fallback(entries[job.seq - 1], job.seq, job.out, options, stats, run=run if shortage else None):
-                stats["errors"] += 1
+            if not fall_back(job, run=run if shortage else None):
                 return
         else:
-            stats["blocked_urls"] += result.blocked
-            if result.offpage:
+            parts = entries[job.seq - 1].model.parts
+            complete = not parts or set(result.parts or ()) == set(range(len(parts)))
+            if not parts or (complete and not result.offpage):  # a chat section's fallback counts its own
+                stats["blocked_urls"] += result.blocked
+            if result.offpage or not complete:
                 # Text past the page edge is invisible to the reviewer but
                 # still in the text layer: never let such a page through.
-                if not _render_fallback(entries[job.seq - 1], job.seq, job.out, options, stats, offpage=True):
-                    stats["errors"] += 1
+                if not fall_back(job, offpage=True):
                     return
+            elif parts:
+                part_pages[job.seq] = [result.parts[p] for p in range(len(parts))]
             log.info("wrote message %d", job.seq)
         done[job.seq] = job.out
 
@@ -446,14 +537,27 @@ def _note_short_attachments(entries, results: dict[str, ConvertedAttachment], st
                 _note_shortage(stats, results[att.sha256].shortage, seq, entry.model, att.filename or "no name")
 
 
-def _expand_zips(entries, options: Options) -> dict[int, dict[str, str]]:
-    """Expand zip attachments in place. Returns, per seq, the zip filenames
-    that gained entries or lost any, mapped to the notes about what was
-    skipped inside."""
-    containers: dict[int, dict[str, str]] = {}
+def _expand_zips(entries, options: Options) -> dict[int, dict[tuple[int | None, str], str]]:
+    """Expand zip attachments in place. Returns, per seq, the zips that gained
+    entries or lost any, mapped to the notes about what was skipped inside.
+    A zip is named by the message of a chat section that carried it (None
+    elsewhere) and its filename: two messages can each carry a “files.zip”."""
+    containers: dict[int, dict[tuple[int | None, str], str]] = {}
     for seq, entry in enumerate(entries, start=1):
-        if not any(archives.looks_like_zip(a) for a in entry.model.attachments):
+        for part, member in enumerate(entry.model.parts):
+            for name, notes in _expand_message(member, options).items():
+                containers.setdefault(seq, {})[part, name] = notes
+        if entry.model.parts:
+            chats.gather_attachments(entry.model)
             continue
+        for name, notes in _expand_message(entry, options).items():
+            containers.setdefault(seq, {})[None, name] = notes
+    return containers
+
+
+def _expand_message(entry, options: Options) -> dict[str, str]:
+    found: dict[str, str] = {}
+    if any(archives.looks_like_zip(a) for a in entry.model.attachments):
         # Zips only: an attached email's files are named "<email>.eml/<file>"
         # too, and the email is a page of its own, not a container.
         before = [a.filename for a in entry.model.attachments if archives.looks_like_zip(a)]
@@ -463,11 +567,11 @@ def _expand_zips(entries, options: Options) -> dict[int, dict[str, str]]:
         after = [a.filename for a in entry.model.attachments]
         for name in before:
             if name in notes or any(a.startswith(name + "/") for a in after):
-                containers.setdefault(seq, {})[name] = "\n".join(notes.get(name, []))
-    return containers
+                found[name] = "\n".join(notes.get(name, []))
+    return found
 
 
-def _mark_containers(bundles: list[MessageBundle], containers: dict[int, dict[str, str]], options: Options) -> None:
+def _mark_containers(bundles: list[MessageBundle], containers: dict[int, dict[tuple[int | None, str], str]], options: Options) -> None:
     """A zip that was expanded is a container, not a conversion failure: its
     cover sheet says where its files are, and it is an exception only when
     some file inside could not be shown. One that gave no file at all stays a
@@ -479,19 +583,20 @@ def _mark_containers(bundles: list[MessageBundle], containers: dict[int, dict[st
         for entry in bundle.attachments:
             if entry.converted is not None and entry.converted.status == "withheld":
                 continue  # its note says why; "its files follow" would be untrue
-            if entry.filename in names and not report.container_children(entry, bundle):
+            key = (chats.part_of(bundle.model, entry.index), entry.filename)
+            if key in names and not report.container_children(entry, bundle):
                 if entry.converted is not None and entry.converted.status == "placeholder" and options.convert_attachments:
                     entry.converted = replace(
-                        entry.converted, reason="none of the files inside this zip archive could be shown\n" + names[entry.filename]
+                        entry.converted, reason="none of the files inside this zip archive could be shown\n" + names[key]
                     )
                 continue
-            if entry.filename in names and entry.converted is not None and entry.duplicate_of is None:
+            if key in names and entry.converted is not None and entry.duplicate_of is None:
                 entry.converted = replace(
-                    entry.converted, status="container", pdf_path=None, page_count=0, reason=names[entry.filename]
+                    entry.converted, status="container", pdf_path=None, page_count=0, reason=names[key]
                 )
 
 
-def _build_bundles(entries, message_pdfs, converted, options: Options, withheld_slots=None) -> list[MessageBundle]:
+def _build_bundles(entries, message_pdfs, converted, options: Options, withheld_slots=None, part_pages=None) -> list[MessageBundle]:
     """*withheld_slots*: (seq, index) -> why, for the slots a decision covers.
     A file inside a withheld zip is withheld there even when the same bytes
     are produced where another message carried them."""
@@ -510,6 +615,7 @@ def _build_bundles(entries, message_pdfs, converted, options: Options, withheld_
             message_pdf=pdf,
             message_pages=pdf_page_count(pdf),
             copies=entry.copies,
+            part_pages=(part_pages or {}).get(seq, []),
         )
         total = len(entry.model.attachments)
         for index, att in enumerate(entry.model.attachments, start=1):
@@ -760,7 +866,7 @@ def _plan_with_front_matter(
                 first_bundle, first_entry = _first_copy(by_seq, entry)
                 first_range = plan.attachment_ranges[(first_bundle.seq, first_entry.index)]
                 out = pages / f"{bundle.seq:05d}-{entry.index:03d}-xref.pdf"
-                report.render_crossref(entry, bundle, first_bundle, first_range, options, out, plan)
+                report.render_crossref(entry, bundle, first_bundle, first_range, options, out, plan, first_entry)
                 entry.separator_pdf = out
         parts = [report.render_index(bundles, plan, options, work / "index.pdf", prepared)]
         exceptions_pdf = report.render_exceptions(
@@ -812,9 +918,14 @@ def build_volumes(extract_root: Path, output_dir: Path, options: Options, work: 
 
     stage("Removing duplicates and ordering by conversation" if options.order == "thread" else "Ordering messages")
     entries = organize.organize(models, options)
-    stats["messages"] = len(entries)
-    stats["duplicates_removed"] = len(models) - len(entries)
-    stats["other_items"] = sum(1 for e in entries if e.model.item_type)
+    sections = [e for e in entries if e.model.parts]
+    each = [m for e in entries for m in (e.model.parts or [e])]  # every message, those inside a chat section too
+    stats["messages"] = len(each)
+    stats["duplicates_removed"] = len(models) - len(each)
+    stats["other_items"] = sum(1 for e in each if e.model.item_type)
+    stats["chat_sections"] = len(sections)
+    stats["chat_messages"] = sum(len(e.model.parts) for e in sections)
+    stats["chat_unknown"] = sum(chats.is_teams_message(e.model) for e in entries if not e.model.parts) if options.teams_transcript else 0
     # As with "messages", what the volumes hold, not what the archive held.
     shown = [e.model for e in entries if e.model.kind == "calendar"]
     stats["calendar_items"] = len(shown)
@@ -824,20 +935,22 @@ def build_volumes(extract_root: Path, output_dir: Path, options: Options, work: 
     withheld = _apply_decisions(entries, options, stats)  # first: it can stop the run
 
     stage("Rendering message pages")
-    message_pdfs = _render_messages(entries, work, jobs, options, stats)
+    part_pages: dict[int, list] = {}
+    message_pdfs = _render_messages(entries, work, jobs, options, stats, part_pages)
 
     stage("Listing attachments" if options.triage else "Converting attachments")
     converted = _convert_attachments(entries, options, work, withheld, stats)
 
     outcome = stats.get("decision_outcome")
-    bundles = _build_bundles(entries, message_pdfs, converted, options, outcome.slots if outcome else None)
-    stats["messages_missing"] = len(entries) - len(bundles) + len(stats["unread"]) + len(stats["not_shown"])
+    bundles = _build_bundles(entries, message_pdfs, converted, options, outcome.slots if outcome else None, part_pages)
+    in_volumes = sum(sum(p is not None for p in b.part_pages) if b.model.parts else 1 for b in bundles)
+    stats["messages_missing"] = len(each) - in_volumes + len(stats["unread"]) + len(stats["not_shown"])
     stats["messages_incomplete"] = len({r["id"] for r in stats["incomplete"]})
     appendix = _assign_appendix(bundles, converted, options)
     _mark_containers(bundles, containers, options)
     files = natives.assign_ids(bundles) if options.triage else []
     # Same rule as the index's Pict. column (embedded images or an image attachment).
-    stats["messages_with_images"] = sum(1 for b in bundles if report.has_picture(b))
+    stats["messages_with_images"] = sum(report.messages_with_pictures(b) for b in bundles)
     for bundle in bundles:
         for entry in bundle.attachments:
             stats["attachments"] += 1
@@ -1037,6 +1150,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     layout = parser.add_argument_group("layout")
     layout.add_argument("--order", choices=["thread", "chrono", "folder"], default="thread", help="message order (default: thread)")
+    layout.add_argument("--teams-transcript", action="store_true", help="show Teams messages as transcripts, one section for each chat and day with every message in time order and its attachments behind it, instead of a page for each message; a message with no chat recorded keeps its own page")
     layout.add_argument("--no-bates", dest="stamp_bates", action="store_false", help="leave the pages unnumbered: no Bates stamp in the footer, and no page references in the index, the exceptions table or the cross-reference pages")
     layout.add_argument("--bates-prefix", default="DOC-", help="page number prefix (default: DOC-)")
     layout.add_argument("--bates-start", type=int, default=1, help="first page number (default: 1)")
@@ -1091,6 +1205,7 @@ def options_from_args(args: argparse.Namespace) -> Options:
         student_id_regex=args.student_id_regex,
         overlay=_parse_overlay(args.overlay),
         only=args.only,
+        teams_transcript=args.teams_transcript,
         survey=args.survey,
         triage=args.triage,
         jobs=args.jobs,
@@ -1103,6 +1218,9 @@ def _print_volume_summary(stats: dict) -> None:
     if stats["calendar_items"]:
         detail.append(f"{stats['calendar_items']:,} of them calendar items")
     print(f"Messages found: {stats['messages_found']:,} ({', '.join(detail)})")
+    if stats.get("chat_sections"):
+        print(f"Teams transcripts: {stats['chat_messages']:,} messages in {stats['chat_sections']:,} sections"
+              + (f" ({stats['chat_unknown']:,} more with no chat recorded have a page each)" if stats["chat_unknown"] else ""))
     # Message volumes and attachment volumes are counted apart, so a few
     # message volumes are not lost behind many attachment volumes.
     appendix = stats.get("appendix_volumes", 0)
