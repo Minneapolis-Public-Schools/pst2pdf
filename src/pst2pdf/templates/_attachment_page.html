@@ -42,6 +42,9 @@
     <h2>Attached to the message</h2>
     <table class="kv">
       <tr><th>Date</th><td class="nowrap">{{ msg.date }}</td></tr>
+      {%- if msg.sender %}
+      <tr><th>From</th><td>{{ msg.sender }}</td></tr>
+      {%- endif %}
       <tr><th>Subject</th><td>{{ msg.subject }}</td></tr>
     </table>
   </div>

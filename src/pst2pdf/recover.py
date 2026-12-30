@@ -197,6 +197,23 @@ def _label(message_class: str) -> str:
     return next((label for start, label in _LABELS if name == start or name.startswith(start + ".")), OTHER_LABEL)
 
 
+# A chat, a channel or a one-to-one chat, as Teams names them. It ends where
+# anything else begins: a value can hold more than the ID.
+_CHAT_ID_RE = re.compile(r"(?:19|48):[\w.+-]{4,200}@(?:thread\.\w+|unq\.gbl\.spaces)", re.ASCII)
+_CHAT_ID = 0x366B  # where Purview's exports have it
+_BODIES = (0x1000, 0x1009, 0x1013)  # people paste links to other chats
+
+
+def _chat_id(props: dict) -> str:
+    """The Teams chat a message belongs to, "" when it is not recorded. When a
+    value names several, all of them together: it can only keep chats apart."""
+    for key in (_CHAT_ID, *sorted(k for k in props if k != _CHAT_ID and k not in _BODIES)):
+        found = set(_CHAT_ID_RE.findall(_string(props, key)))
+        if found:
+            return " ".join(sorted(found))
+    return ""
+
+
 def _time(props: dict, key: int | None) -> datetime | None:
     ticks = _int(props, key)
     try:
@@ -435,6 +452,8 @@ def build(item, named: dict, depth: int = 0, stored: tuple[list[bytes], list[str
     files, problems = stored or _attachments(item, named, depth)
 
     header = {"type": label, "details": details, "class": message_class}
+    if "skypeteams" in message_class.lower():
+        header["chat"] = _chat_id(props)
     lines = [f"{ITEM_HEADER}: {base64.b64encode(json.dumps(header).encode()).decode()}"] if depth == 0 else []
     lines += [f"From: {sender}"] if sender else []
     lines += [f"{name}: {value}" for name, value in recipients.items() if value]

@@ -98,7 +98,7 @@
         <td class="date">{{ r.date }}</td>
         <td class="people">{{ r.from }}</td>
         <td class="people">{{ r.to }}</td>
-        <td class="subject">{{ r.subject }}</td>
+        <td class="subject">{{ r.subject }}{% if r.messages %}, {{ r.messages | thousands }} message{{ "" if r.messages == 1 else "s" }}{% endif %}</td>
         {%- if not common_folder %}
         <td>{{ r.folders }}</td>
         {%- endif %}
@@ -117,8 +117,9 @@
     {% endif %}
     {%- if invitations_unknown %}Some meeting invitations may be listed as <strong>Email</strong>, because this archive did not show which they were.
     {% endif %}<strong>Att.</strong> is how many attachments follow the message{% if appendix_rows %}, counting those in the attachment volumes, which are listed below{% endif %}.
-    <strong>Pict.</strong> marks the {{ images_flagged | thousands }} message{{ " that contains" if images_flagged == 1 else "s that contain" }} pictures:
+    <strong>Pict.</strong> marks the {{ images_flagged | thousands }} {{ "row" if chat_sections else "message" }}{{ " that contains" if images_flagged == 1 else "s that contain" }} pictures:
     words inside a picture are not found by search and must be marked by hand.
+    {%- if chat_sections %} A <strong>Teams chat</strong> has one row for each day, with the time of the day&rsquo;s first message.{% endif %}
   </p>
   {%- if appendix_rows %}
 

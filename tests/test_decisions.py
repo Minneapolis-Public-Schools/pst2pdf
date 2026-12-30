@@ -36,6 +36,7 @@ def _entries(*messages):
     return [
         SimpleNamespace(
             model=SimpleNamespace(
+                parts=[],
                 date=date, subject=f"Report {seq}", attachments=[Attachment(n, b, "text/plain") for n, b in atts]
             )
         )

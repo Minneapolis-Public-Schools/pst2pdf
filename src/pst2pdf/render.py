@@ -204,6 +204,18 @@ def html_to_text(fragment: str) -> str:
     return "\n".join(out).strip()
 
 
+# Only the template writes this: quotes in a message are escaped, and its classes are gone.
+_CHAT_MARK = '<div class="msg" data-part="'
+
+
+def chat_html(
+    model: MessageModel, chat: dict, seq: int | None = None, folders: list[str] | None = None, copies: int = 1
+) -> str:
+    """HTML for one day of a chat. *chat* is ``chats.context()``; the rest is
+    as for :func:`build_html` (each message gives its own copies)."""
+    return build_template("chat.html", msg=model, chat=chat, seq=seq, folders=folders or [])
+
+
 def fallback_html(
     model: MessageModel,
     level: str,
@@ -420,6 +432,24 @@ class Rendered:
 
     blocked: int = 0
     offpage: int = 0
+    # A chat section: {message: (first page, last page)}, from the layout itself.
+    parts: dict[int, tuple[int, int]] | None = None
+
+
+def part_pages(document) -> dict[int, tuple[int, int]]:
+    """Which pages of a laid-out chat section each of its messages is on.
+    Only chat.html's own elements count: a message body can have no class."""
+    found: dict[int, tuple[int, int]] = {}
+    for number, page in enumerate(document.pages):
+        stack = [page._page_box]
+        while stack:
+            box = stack.pop()
+            element = getattr(box, "element", None)
+            if hasattr(element, "get") and element.get("class") == "msg" and element.get("data-part") is not None:
+                part = int(element.get("data-part"))
+                found[part] = (found.get(part, (number, number))[0], number)
+            stack.extend(getattr(box, "children", None) or ())
+    return found
 
 
 def render_pdf(html: str, out_path: Path) -> Rendered:
@@ -456,7 +486,7 @@ def render_pdf(html: str, out_path: Path) -> Rendered:
         else:
             blocked[0] = refused
     document.write_pdf(str(out_path))
-    return Rendered(blocked[0], offpage)
+    return Rendered(blocked[0], offpage, part_pages(document) if _CHAT_MARK in html else None)
 
 
 # Seconds for one message or attachment. The slowest seen takes under ten, and

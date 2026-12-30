@@ -53,6 +53,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
+from . import chats
+
 DECISIONS = ("latest", "omit", "produce")
 WILDCARDS = ("*", "?")
 OVERRIDE = "--allow-unmatched-decisions"
@@ -345,7 +347,7 @@ def apply(entries, rules: list[Rule]) -> Outcome:
 def _apply(entries, rules: list[Rule], hidden: set[tuple[int, int]]) -> Outcome:
     outcome = Outcome()
     slots = [
-        (seq, entry.model.date, att, (seq, index) in hidden)
+        (seq, chats.carrier(entry.model, index).date, att, (seq, index) in hidden)
         for seq, entry in enumerate(entries, start=1)
         for index, att in enumerate(entry.model.attachments, start=1)
     ]
@@ -384,7 +386,7 @@ def _apply(entries, rules: list[Rule], hidden: set[tuple[int, int]]) -> Outcome:
             latest[att.sha256] = max(latest.get(att.sha256, (float("-inf"), 0)), (_when(date), seq))
             first_seq.setdefault(att.sha256, seq)
         kept = max(latest, key=lambda sha: latest[sha])
-        kept_date = next(date for seq, date, _, _ in members if seq == first_seq[kept])
+        kept_date = next(date for _, date, att, _ in members if att.sha256 == kept)
         kept_name = next(att.filename for _, _, att, _ in members if att.sha256 == kept)
         outcome.kept.setdefault(rule.line, []).append(kept)
         decided.add(kept)

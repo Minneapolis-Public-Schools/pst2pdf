@@ -123,8 +123,9 @@ def dedup_key(model: MessageModel) -> str:
         key = f"{model.message_id}|{body_fingerprint(model.body_html)}"
     else:
         key = model.content_hash or _source_key(model)
-    if model.item_type:  # two tasks can differ in nothing but the due date
-        key += "|" + hashlib.sha256(repr((model.item_type, model.details)).encode("utf-8", "surrogatepass")).hexdigest()
+    if model.item_type:  # two tasks can differ in nothing but the due date, two Teams messages in nothing but the chat
+        shown = (model.item_type, model.details, *filter(None, [model.chat_id]))
+        key += "|" + hashlib.sha256(repr(shown).encode("utf-8", "surrogatepass")).hexdigest()
     return key + _attachments_key(model)
 
 
@@ -295,5 +296,10 @@ def order(entries: list[Organized], how: str) -> list[Organized]:
 def organize(models: list[MessageModel], options: Options) -> list[Organized]:
     """Dedup (optional), thread, and order the parsed messages."""
     entries = deduplicate(models, enabled=options.dedup_messages)
+    chat_days: list[Organized] = []
+    if options.teams_transcript:
+        from . import chats  # which needs this module
+
+        chat_days, entries = chats.sections(entries)
     assign_threads(entries)
-    return order(entries, options.order)
+    return order([*chat_days, *entries], options.order)

@@ -17,7 +17,7 @@ import csv
 import io
 from pathlib import Path
 
-from . import contenttypes, report, survey
+from . import chats, contenttypes, report, survey
 from .model import AttachmentEntry, MessageBundle, MessageModel, Options, Plan
 
 COLUMNS = (
@@ -110,6 +110,36 @@ def _names(m: MessageModel) -> str:
     return " | ".join(f"{i}. {_line(a.filename)}" for i, a in enumerate(m.attachments, start=1))
 
 
+def _chat_rows(seq: int, entry, bundle: MessageBundle | None, plan: Plan, options: Options, header_only: dict) -> list[dict]:
+    """A row for each message of a chat section (--teams-transcript), with its
+    own sender and recipients. They share the section's number. The pages are
+    those of the transcript the message is on, which others are on too, and
+    each attachment, numbered as in the section, gives its own."""
+    rows = []
+    rng = plan.message_ranges.get(seq)
+    for part, member in enumerate(entry.model.parts):
+        row = {"message": seq, **_about(member)}
+        rows.append(row)
+        pages = bundle.part_pages[part] if bundle is not None and part < len(bundle.part_pages) else None
+        if pages is None or rng is None:
+            row["status"] = f"{MISSING}: it could not be shown as a page"
+            row["attachment_details"] = _names(member.model)
+            continue
+        first, last = rng.start + pages[0], rng.start + pages[1]
+        if options.stamp_bates:
+            row["first_page"], row["last_page"] = options.bates.label(first), options.bates.label(last)
+        row["pages"] = last - first + 1
+        volume = report.volume_for(plan, first)
+        if volume is not None:
+            row["volume"] = report.volume_name(plan, first)
+            row["volume_page"] = first - volume.bates.start + 1
+        row["attachment_details"] = " | ".join(
+            _attachment(e, bundle, plan, options) for e in bundle.attachments if chats.part_of(bundle.model, e.index) == part
+        )
+        row["status"] = f"{IN_VOLUMES}, header only: {header_only[seq, part]}" if (seq, part) in header_only else IN_VOLUMES
+    return rows
+
+
 def build_csv(entries, bundles: list[MessageBundle], plan: Plan, options: Options, render_failures=(), unread=(), not_shown=(), left_out=()) -> str:
     """*entries*: the organized messages, in final order (message number is
     position + 1). *unread*: {"folder", "file", "reason"} for each item
@@ -118,11 +148,14 @@ def build_csv(entries, bundles: list[MessageBundle], plan: Plan, options: Option
     has a row beside the item's own, whose page is in the volumes. *left_out*:
     organized messages of the types ``--only`` did not name."""
     by_seq = {b.seq: b for b in bundles}
-    header_only = {int(f["message"]): _line(f.get("reason")) for f in render_failures or ()}
+    header_only = {(int(f["message"]), f.get("part")): _line(f.get("reason")) for f in render_failures or ()}
     rows = []
     for seq, entry in enumerate(entries, start=1):
         row = {"message": seq, **_about(entry)}
         bundle = by_seq.get(seq)
+        if entry.model.parts:
+            rows += _chat_rows(seq, entry, bundle, plan, options, header_only)
+            continue
         rng = plan.bundle_ranges.get(seq)
         if bundle is None or rng is None:
             row["status"] = f"{MISSING}: it could not be shown as a page"
@@ -137,7 +170,7 @@ def build_csv(entries, bundles: list[MessageBundle], plan: Plan, options: Option
             row["volume"] = report.volume_name(plan, rng.start)
             row["volume_page"] = rng.start - volume.bates.start + 1
         row["attachment_details"] = " | ".join(_attachment(e, bundle, plan, options) for e in bundle.attachments)
-        row["status"] = f"{IN_VOLUMES}, header only: {header_only[seq]}" if seq in header_only else IN_VOLUMES
+        row["status"] = f"{IN_VOLUMES}, header only: {header_only[seq, None]}" if (seq, None) in header_only else IN_VOLUMES
         rows.append(row)
     for item in unread or ():
         rows.append(

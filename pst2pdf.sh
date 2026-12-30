@@ -54,6 +54,9 @@ Layout:
                          message volumes into separate "Attachments 01 of 02.pdf"
                          volumes, with a one-page note in their place behind each
                          message (0 moves every converted attachment)
+      --teams-transcript Show Teams messages as transcripts, one section for each chat and
+                         day with its attachments behind it, instead of a page for each
+                         message
       --triage           Decide which attachments to produce: convert none, write each
                          once as the original file, and list them in "Attachment index -
                          DO NOT RELEASE.csv" for the reviewers to fill in and pass back with
@@ -169,7 +172,7 @@ main() {
             --triage) TRIAGE=1; PASS+=("$1"); shift ;;
             --separate)
                 die "--separate was removed: the one-PDF-per-message layout is gone. For attachments as separate files, use --triage." ;;
-            --no-bates|--no-dedup-messages|--no-dedup-attachments|--no-convert-attachments|--keep-natives|--no-expand-zips|--allow-unmatched-decisions)
+            --no-bates|--teams-transcript|--no-dedup-messages|--no-dedup-attachments|--no-convert-attachments|--keep-natives|--no-expand-zips|--allow-unmatched-decisions)
                 PASS+=("$1"); shift ;;
             -o|--output) [ $# -ge 2 ] || die "$1 needs a directory argument"; OUTPUT=$2; shift 2 ;;
             -j|--jobs)
@@ -285,7 +288,8 @@ main() {
     # refuses the flag), revision 7 --withheld-by and the DOC- Bates prefix
     # (the same), revision 8 --search-report (the same), revision 9 libpff
     # (without it calendar items show no organizer or attendees), revision 10
-    # --only (an older image refuses the flag). Images from before the label
+    # --only, revision 11 --teams-transcript (an older image refuses the
+    # flags). Images from before the label
     # have none, which reads as 0.
     SOURCE=$(source_fingerprint)
     UPDATED=0

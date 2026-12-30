@@ -20,6 +20,7 @@ class Attachment:
     filename: str
     content: bytes
     content_type: str
+    part: int | None = None  # in a chat section (chats.py): which of its messages carried it
 
     @property
     def size(self) -> int:
@@ -74,6 +75,14 @@ class MessageModel:
     # invitation from mail, and the item's node ID in the archive.
     message_class: str = ""
     node_id: int = 0
+    chat_id: str = ""  # a Teams message: the chat it belongs to, as Teams names it; never shown
+    # A chat section (--teams-transcript, chats.py): its messages, in order, as
+    # organize.Organized entries. The model then stands for all of them.
+    parts: list = field(default_factory=list)
+
+    @property
+    def message_count(self) -> int:
+        return len(self.parts) or 1
 
 
 @dataclass
@@ -121,6 +130,9 @@ class MessageBundle:
     message_pages: int = 0
     copies: int = 1  # times the archive held this message (>1 only after message dedup)
     attachments: list[AttachmentEntry] = field(default_factory=list)
+    # A chat section: (first, last) page of each of its messages, counted from
+    # 0 in message_pdf; None for one that could not be shown at all.
+    part_pages: list[tuple[int, int] | None] = field(default_factory=list)
 
 
 @dataclass
@@ -335,6 +347,7 @@ class Options:
     student_id_regex: str | None = None
     overlay: dict[str, str] | None = None  # premark category -> overlay text (e.g. a statute citation)
     only: list[str] = field(default_factory=list)  # --only: contenttypes.TYPES names to include; empty = everything
+    teams_transcript: bool = False  # Teams messages as one section per chat and day instead of a page each
     survey: bool = False  # count pages and write the attachment survey instead of volumes
     triage: bool = False  # attachments as original files plus an index for the reviewers' decisions; nothing converted
     jobs: int | None = None

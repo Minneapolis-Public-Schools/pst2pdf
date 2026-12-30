@@ -228,7 +228,7 @@ def test_ids_widen_past_9999(monkeypatch):
         att = Attachment(f"f{seq}.txt", str(seq).encode(), "text/plain")
         conv = ConvertedAttachment(att, "native", "none", None)
         entry = AttachmentEntry(1, 1, att.filename, att.size, att.content_type, att.sha256, conv)
-        bundles.append(SimpleNamespace(seq=seq, model=SimpleNamespace(attachments=[att]), attachments=[entry]))
+        bundles.append(SimpleNamespace(seq=seq, model=SimpleNamespace(parts=[], attachments=[att]), attachments=[entry]))
     files = natives.assign_ids(bundles)
     assert files[0].id == "A00001" and files[-1].id == "A10001"
     assert bundles[-1].attachments[0].file_id == "A10001"

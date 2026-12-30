@@ -21,7 +21,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from . import build, contenttypes, render, searchreport
+from . import build, chats, contenttypes, render, searchreport
 from .model import AttachmentSize, MessageBundle, Options, PageBudget, Plan, TypeTotal, WhatIf
 
 SURVEY_PDF_NAME = "Attachment survey.pdf"
@@ -182,7 +182,7 @@ def measure(
                     copies=0,
                     full_copies=0,
                     first_seq=bundle.seq,
-                    first_date=bundle.model.date,
+                    first_date=chats.carrier_of(bundle, entry).date,
                 )
             withheld = conv is not None and conv.status == "withheld"
             if size.status == "withheld" and conv is not None and not withheld:
@@ -217,7 +217,7 @@ def measure(
     by_type = sorted(groups.values(), key=lambda g: (-g.pages, -g.attachments, g.label))
 
     return PageBudget(
-        messages=len(bundles),
+        messages=sum(b.model.message_count for b in bundles),
         message_pages=message_pages,
         attachment_slots=slots,
         distinct_attachments=len(sizes),

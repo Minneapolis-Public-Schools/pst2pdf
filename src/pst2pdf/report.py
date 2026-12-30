@@ -28,7 +28,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from . import __version__, build, contenttypes, decisions, natives, render, searchreport, survey
+from . import __version__, build, chats, contenttypes, decisions, natives, render, searchreport, survey
 from .model import AppendixItem, AttachmentEntry, MessageBundle, NativeFile, Options, PageRange, Plan, Volume
 
 START_HERE_NAME = "00 START HERE.pdf"
@@ -86,6 +86,9 @@ class RunStats:
     decisions_undecided: list[str] = field(default_factory=list)  # survey and triage: rows with a note and no decision
     archive_checked: bool = True  # False: recover.py could not compare what was extracted with the archive's own index
     other_items: int = 0  # in the volumes, after dedup: tasks, notes and other items recover.py read
+    chat_sections: int = 0  # --teams-transcript: sections, one for each chat and day (more for a very long one)
+    chat_messages: int = 0  # the messages in them
+    chat_unknown: int = 0  # Teams messages with no chat or no date recorded, on pages of their own
     left_out: dict[str, int] = field(default_factory=dict)  # --only: {type: items of it left out}, extra copies included
     types_known: bool = True  # False: readpst's files could not be matched with their Outlook classes
     skipped_non_mail: int = 0
@@ -317,13 +320,16 @@ def appendix_volume_name(plan: Plan | None, item: int | None) -> str:
     return Path(v.path).name if v else ""
 
 
-def _message_ref(bundle: MessageBundle) -> dict[str, Any]:
-    m = bundle.model
+def _message_ref(bundle: MessageBundle, entry: AttachmentEntry | None = None) -> dict[str, Any]:
+    """The message that carried *entry*, which in a chat section is one of many."""
+    m = chats.carrier_of(bundle, entry) if entry is not None else bundle.model
+    in_chat = m is not bundle.model
     return {
         "seq": bundle.seq,
         "date": _long_date(m.date),
         "dated": m.date is not None,
-        "subject": m.subject or "(no subject)",
+        "subject": m.subject or (bundle.model.subject if in_chat else "(no subject)"),
+        "sender": _names(m.from_addr) if in_chat else "",
         "kind": m.kind,
     }
 
@@ -351,7 +357,7 @@ def build_placeholder_html(entry: AttachmentEntry, bundle: MessageBundle, option
     return render.build_template(
         "placeholder.html",
         att=att,
-        msg=_message_ref(bundle),
+        msg=_message_ref(bundle, entry),
         reason=reason[0].lower() + reason[1:] if reason else reason,
         listed=options.convert_attachments,
         keep_natives=options.keep_natives,
@@ -366,7 +372,7 @@ def build_native_pointer_html(entry: AttachmentEntry, bundle: MessageBundle, fil
     return render.build_template(
         "native_pointer.html",
         att=_attachment_ref(entry, options.withheld_by),
-        msg=_message_ref(bundle),
+        msg=_message_ref(bundle, entry),
         file_id=file.id,
         file_name=file.file_name,
         natives_dir=natives.NATIVES_DIR_NAME,
@@ -384,7 +390,7 @@ def build_withheld_html(entry: AttachmentEntry, bundle: MessageBundle, options: 
     return render.build_template(
         "withheld.html",
         att=att,
-        msg=_message_ref(bundle),
+        msg=_message_ref(bundle, entry),
         reason=reason if omit or not reason else reason[0].lower() + reason[1:],
         omit=omit,
         request_id=options.request_id,
@@ -401,7 +407,11 @@ def render_placeholder(entry: AttachmentEntry, bundle: MessageBundle, options: O
 def container_children(entry: AttachmentEntry, bundle: MessageBundle) -> list[AttachmentEntry]:
     """The attachments that came out of zip *entry*: those named ``<zip>/<file>``."""
     prefix = entry.filename + "/"
-    return [e for e in bundle.attachments if e.index != entry.index and e.filename.startswith(prefix)]
+    part = chats.part_of(bundle.model, entry.index)
+    return [
+        e for e in bundle.attachments
+        if e.index != entry.index and e.filename.startswith(prefix) and chats.part_of(bundle.model, e.index) == part
+    ]
 
 
 def build_container_html(entry: AttachmentEntry, bundle: MessageBundle, options: Options) -> str:
@@ -413,7 +423,7 @@ def build_container_html(entry: AttachmentEntry, bundle: MessageBundle, options:
     return render.build_template(
         "container.html",
         att=_attachment_ref(entry, options.withheld_by),
-        msg=_message_ref(bundle),
+        msg=_message_ref(bundle, entry),
         files=len(children),
         first_child=min(indexes) if indexes else 0,
         last_child=max(indexes) if indexes else 0,
@@ -435,12 +445,13 @@ def build_crossref_html(
     first_range: PageRange,
     options: Options,
     plan: Plan | None = None,
+    first_entry: AttachmentEntry | None = None,
 ) -> str:
     return render.build_template(
         "crossref.html",
         att=_attachment_ref(entry, options.withheld_by),
-        msg=_message_ref(bundle),
-        first=_message_ref(first_bundle),
+        msg=_message_ref(bundle, entry),
+        first=_message_ref(first_bundle, first_entry),
         bates=options.stamp_bates,
         first_range=page_range_text(options.bates, first_range) if options.stamp_bates else "",
         first_volume=volume_name(plan, first_range.start if first_range else None),
@@ -456,22 +467,27 @@ def render_crossref(
     options: Options,
     out: Path,
     plan: Plan | None = None,
+    first_entry: AttachmentEntry | None = None,
 ) -> Path:
     """One page pointing at the first copy of an identical attachment."""
     out = Path(out)
-    render.render_checked(build_crossref_html(entry, bundle, first_bundle, first_range, options, plan), out)
+    render.render_checked(build_crossref_html(entry, bundle, first_bundle, first_range, options, plan, first_entry), out)
     return out
 
 
 # --- appendix (--appendix-over) ---------------------------------------------
 
 
-def _carrier_messages(carriers: list[tuple[int, int]]) -> list[tuple[int, list[int]]]:
-    """[(seq, [attachment indexes])] in first-seen order."""
-    by_seq: dict[int, list[int]] = {}
+def _carrier_messages(
+    carriers: list[tuple[int, int]], bundles_by_seq: Mapping[int, MessageBundle]
+) -> list[tuple[int, list[int]]]:
+    """[(seq, [attachment indexes])] for each message, in first-seen order.
+    Each message of a chat section has its own."""
+    found: dict[tuple[int, int | None], list[int]] = {}
     for seq, index in carriers:
-        by_seq.setdefault(seq, []).append(index)
-    return list(by_seq.items())
+        bundle = bundles_by_seq.get(seq)
+        found.setdefault((seq, chats.part_of(bundle.model, index) if bundle else None), []).append(index)
+    return [(seq, indexes) for (seq, _), indexes in found.items()]
 
 
 def _and_list(numbers: list[int]) -> str:
@@ -493,10 +509,11 @@ def build_appendix_pointer_html(
     return render.build_template(
         "appendix_pointer.html",
         att=_attachment_ref(entry, options.withheld_by),
-        msg=_message_ref(bundle),
+        msg=_message_ref(bundle, entry),
         item=item.number,
         pages=_pages_phrase(item.converted.page_count) if item.converted.page_count else "",
-        messages=len(_carrier_messages(item.carriers)),
+        # Two messages of one chat section that both carried it are two.
+        messages=len({(seq, chats.part_of(bundle.model, i) if seq == bundle.seq else None) for seq, i in item.carriers}),
         bates=options.stamp_bates,
         item_range=page_range_text(options.bates, rng) if options.stamp_bates else "",
         volume=appendix_volume_name(plan, item.number),
@@ -524,14 +541,15 @@ def build_appendix_header_html(
 ) -> str:
     """The one-page sheet in front of an appendix item. It carries no page
     references, so it is rendered once, before planning."""
-    carriers = _carrier_messages(item.carriers)
+    carriers = _carrier_messages(item.carriers, bundles_by_seq)
     shown = []
     for seq, indexes in carriers[:APPENDIX_HEADER_CARRIERS]:
         bundle = bundles_by_seq.get(seq)
+        ref = _message_ref(bundle, bundle.attachments[indexes[0] - 1]) if bundle and bundle.model.parts else None
         shown.append(
             {
-                "date": _long_date(bundle.model.date) if bundle else "",
-                "subject": (bundle.model.subject or "(no subject)") if bundle else "",
+                "date": ref["date"] if ref else _long_date(bundle.model.date) if bundle else "",
+                "subject": f"{ref['subject']}, {ref['sender']}" if ref else (bundle.model.subject or "(no subject)") if bundle else "",
                 "attachments": ("attachment " if len(indexes) == 1 else "attachments ") + _and_list(indexes),
             }
         )
@@ -670,11 +688,19 @@ def _volume_rows(plan: Plan, options: Options) -> list[dict[str, Any]]:
 
 
 def has_picture(bundle: MessageBundle) -> bool:
-    """The index's Pict. rule: embedded images or an image attachment.
-    cli.py counts ``messages_with_images`` with this same rule."""
-    if bundle.model.has_images:
-        return True
-    return any(e.converted is not None and e.converted.method == "image" for e in bundle.attachments)
+    """The index's Pict. rule: embedded images or an image attachment."""
+    return messages_with_pictures(bundle) > 0
+
+
+def messages_with_pictures(bundle: MessageBundle) -> int:
+    """How many messages of *bundle* contain pictures: 0 or 1, more in a chat section."""
+    found = {p for p, e in enumerate(bundle.model.parts) if e.model.has_images}
+    if bundle.model.has_images and not bundle.model.parts:
+        found.add(None)
+    found.update(
+        chats.part_of(bundle.model, e.index) for e in bundle.attachments if e.converted is not None and e.converted.method == "image"
+    )
+    return len(found)
 
 
 _has_picture = has_picture
@@ -696,9 +722,10 @@ def _index_rows(bundles: list[MessageBundle], plan: Plan, options: Options) -> l
                 "bates_end": options.bates.label(rng.end) if rng and rng.end != rng.start else "",
                 "range": _range_compact(options.bates, rng),
                 "date": _short_date(m.date),
-                "from": _names(m.from_addr),
+                "from": _names(m.from_addr, INDEX_RECIPIENT_LIMIT) if m.parts else _names(m.from_addr),
                 "to": _names(m.to_addrs, INDEX_RECIPIENT_LIMIT),
                 "subject": m.subject or "(no subject)",
+                "messages": len(m.parts),  # a chat section's; 0 for a message
                 "type": contenttypes.label(m),
                 "folders": _folder_text(b),
                 "attachments": len(b.attachments),
@@ -726,7 +753,8 @@ def build_index_html(
         "index.html",
         request_id=options.request_id,
         prepared=_day(prepared),
-        message_count=len(bundles),
+        message_count=sum(b.model.message_count for b in bundles),
+        chat_sections=sum(1 for b in bundles if b.model.parts),
         volume_count=len(plan.volumes),
         page_count=(overall.end - overall.start + 1) if overall else 0,
         bates=options.stamp_bates,
@@ -909,6 +937,9 @@ def _counts(stats: RunStats, plan: Plan | None, options: Options) -> dict[str, A
         "decisions_unmatched": list(stats.decisions_unmatched or []),
         "decisions_undecided": list(stats.decisions_undecided or []),
         "other_items": stats.other_items,
+        "chat_sections": stats.chat_sections,
+        "chat_messages": stats.chat_messages,
+        "chat_unknown": stats.chat_unknown,
         "skipped_non_mail": stats.skipped_non_mail,
         "rtf_fallbacks": stats.rtf_fallbacks,
         "render_fallbacks": stats.render_fallbacks,
@@ -1078,13 +1109,16 @@ def list_exceptions(
     """
     failed = {}
     for f in render_failures or []:
-        seq = f.get("message") if isinstance(f, Mapping) else getattr(f, "message", None)
-        if seq is not None:
-            failed[int(seq)] = (f.get("reason") if isinstance(f, Mapping) else getattr(f, "reason", "")) or ""
+        get = f.get if isinstance(f, Mapping) else lambda key, f=f: getattr(f, key, None)
+        if get("message") is not None:
+            failed.setdefault(int(get("message")), []).append((get("part"), get("reason") or ""))
     rows: list[ExceptionRow] = []
     for b in sorted(bundles, key=lambda x: x.seq):
-        if b.seq in failed:
+        for part, reason in failed.get(b.seq, ()):
+            m = b.model if part is None else b.model.parts[part].model
             rng = plan.message_ranges.get(b.seq) if plan else None
+            if rng and part is not None and b.part_pages[part]:
+                rng = PageRange(rng.start + b.part_pages[part][0], rng.start + b.part_pages[part][1])
             rows.append(
                 ExceptionRow(
                     seq=b.seq,
@@ -1093,11 +1127,11 @@ def list_exceptions(
                     size=0,
                     sha256="",
                     content_type="",
-                    reason=_first_line(failed[b.seq]) or "the message body could not be rendered",
+                    reason=_first_line(reason) or "the message body could not be rendered",
                     bates=options.bates.label(rng.start) if rng else "",
                     volume=volume_name(plan, rng.start if rng else None),
-                    date=b.model.date,
-                    subject=b.model.subject or "(no subject)",
+                    date=m.date,
+                    subject=m.subject or b.model.subject or "(no subject)",
                 )
             )
         for e in b.attachments:
@@ -1117,7 +1151,7 @@ def list_exceptions(
                     reason=partial or _first_line(e.converted.summary or e.converted.reason) or "unsupported file type",
                     bates=options.bates.label(rng.start) if rng else "",
                     volume=volume_name(plan, rng.start if rng else None),
-                    date=b.model.date,
+                    date=chats.carrier_of(b, e).date,
                     subject=b.model.subject or "(no subject)",
                     withheld=status == "withheld",
                     decision=e.converted.decision if status == "withheld" else "",

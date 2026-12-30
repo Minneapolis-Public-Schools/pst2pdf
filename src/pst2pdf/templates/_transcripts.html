@@ -1,0 +1,11 @@
+{#- --teams-transcript, on START HERE (both kinds): how Teams messages are shown. Context: counts. -#}
+{%- if counts.chat_sections %}
+  <p class="found"><strong>Teams messages are shown as transcripts:</strong> {{ counts.chat_messages | thousands }}
+    message{{ "" if counts.chat_messages == 1 else "s" }} in {{ counts.chat_sections | thousands }} section{{ "" if counts.chat_sections == 1 else "s" }},
+    one for each chat and day, with that day&rsquo;s attachments behind it. Several messages share a page, so to withhold one
+    of them, redact it on the page rather than removing the page. Times and days are in this computer&rsquo;s time zone.</p>
+{%- endif %}
+{%- if counts.chat_unknown %}
+  <p class="found">{{ counts.chat_unknown | thousands }} Teams message{{ " does" if counts.chat_unknown == 1 else "s do" }} not say which chat or day
+    {{ "it belongs" if counts.chat_unknown == 1 else "they belong" }} to, so {{ "it has a page of its own" if counts.chat_unknown == 1 else "each has a page of its own" }}.</p>
+{%- endif %}
