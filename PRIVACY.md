@@ -55,7 +55,8 @@ care:
 * **`Message list - DO NOT RELEASE.csv`** lists every message’s sender,
   recipients (Bcc included), subject, folders and Message-ID, with its
   attachments’ names and the reviewers’ notes. It also names every contact
-  and every item that has no page.
+  and every item that has no page, and with `--only` it lists the messages
+  that were left out in the same detail.
 * **`Pre-marked terms - DO NOT RELEASE.txt`** (with `--terms` or
   `--patterns`) lists the names and terms you asked to have marked, with
   counts.

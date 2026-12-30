@@ -17,8 +17,8 @@ import csv
 import io
 from pathlib import Path
 
-from . import report, survey
-from .model import AttachmentEntry, MessageBundle, Options, Plan
+from . import contenttypes, report, survey
+from .model import AttachmentEntry, MessageBundle, MessageModel, Options, Plan
 
 COLUMNS = (
     "message",
@@ -45,6 +45,7 @@ COLUMNS = (
 IN_VOLUMES = "In the volumes"
 INCOMPLETE = "In the volumes, but incomplete"
 MISSING = "NOT IN THE VOLUMES"
+LEFT_OUT = "Left out: not one of the types this run was limited to"  # --only
 
 
 def _line(text: str | None) -> str:
@@ -81,36 +82,51 @@ def _attachment(entry: AttachmentEntry, bundle: MessageBundle, plan: Plan, optio
     return f"{text}: {what}" if what else text
 
 
-def build_csv(entries, bundles: list[MessageBundle], plan: Plan, options: Options, render_failures=(), unread=(), not_shown=()) -> str:
+def _type(m: MessageModel) -> str:
+    if m.kind == "calendar":
+        return "Calendar item"
+    return m.item_type or ("Meeting message" if contenttypes.is_meeting_message(m.message_class) else "Message")
+
+
+def _about(entry) -> dict:
+    """What a row says about the item itself."""
+    m = entry.model
+    return {
+        "type": _type(m),
+        "date": m.date.isoformat() if m.date else "",
+        "from": _line(m.from_addr),
+        "to": _line(m.to_addrs),
+        "cc": _line(m.cc_addrs),
+        "bcc": _line(m.bcc_addrs),
+        "subject": _line(m.subject),
+        "folders": "; ".join(entry.folders) or m.folder,
+        "copies": entry.copies,
+        "message_id": m.message_id or "",
+        "attachments": len(m.attachments),
+    }
+
+
+def _names(m: MessageModel) -> str:
+    return " | ".join(f"{i}. {_line(a.filename)}" for i, a in enumerate(m.attachments, start=1))
+
+
+def build_csv(entries, bundles: list[MessageBundle], plan: Plan, options: Options, render_failures=(), unread=(), not_shown=(), left_out=()) -> str:
     """*entries*: the organized messages, in final order (message number is
     position + 1). *unread*: {"folder", "file", "reason"} for each item
     of the archive that could not be parsed. *not_shown*: the items, and parts
     of items, that recover.py could not turn into a page. A part ("problem")
-    has a row beside the item's own, whose page is in the volumes."""
+    has a row beside the item's own, whose page is in the volumes. *left_out*:
+    organized messages of the types ``--only`` did not name."""
     by_seq = {b.seq: b for b in bundles}
     header_only = {int(f["message"]): _line(f.get("reason")) for f in render_failures or ()}
     rows = []
     for seq, entry in enumerate(entries, start=1):
-        m = entry.model
-        row = {
-            "message": seq,
-            "type": "Calendar item" if m.kind == "calendar" else m.item_type or "Message",
-            "date": m.date.isoformat() if m.date else "",
-            "from": _line(m.from_addr),
-            "to": _line(m.to_addrs),
-            "cc": _line(m.cc_addrs),
-            "bcc": _line(m.bcc_addrs),
-            "subject": _line(m.subject),
-            "folders": "; ".join(entry.folders) or m.folder,
-            "copies": entry.copies,
-            "message_id": m.message_id or "",
-            "attachments": len(m.attachments),
-        }
+        row = {"message": seq, **_about(entry)}
         bundle = by_seq.get(seq)
         rng = plan.bundle_ranges.get(seq)
         if bundle is None or rng is None:
             row["status"] = f"{MISSING}: it could not be shown as a page"
-            row["attachment_details"] = " | ".join(f"{i}. {_line(a.filename)}" for i, a in enumerate(m.attachments, start=1))
+            row["attachment_details"] = _names(entry.model)
             rows.append(row)
             continue
         volume = report.volume_for(plan, rng.start)
@@ -133,6 +149,7 @@ def build_csv(entries, bundles: list[MessageBundle], plan: Plan, options: Option
             **{k: _line(item.get(k)) for k in ("type", "date", "from", "subject")},
             "status": f"{INCOMPLETE if item.get('problem') else MISSING}: {_line(item['reason'])}",
         })
+    rows += [{**_about(e), "attachment_details": _names(e.model), "status": LEFT_OUT} for e in left_out or ()]
     buf = io.StringIO()
     writer = csv.writer(buf, lineterminator="\r\n")
     writer.writerow(COLUMNS)
@@ -141,6 +158,6 @@ def build_csv(entries, bundles: list[MessageBundle], plan: Plan, options: Option
     return buf.getvalue()
 
 
-def write(entries, bundles, plan: Plan, options: Options, output_dir: Path, render_failures=(), unread=(), not_shown=()) -> Path:
-    text = build_csv(entries, bundles, plan, options, render_failures, unread, not_shown)
+def write(entries, bundles, plan: Plan, options: Options, output_dir: Path, render_failures=(), unread=(), not_shown=(), left_out=()) -> Path:
+    text = build_csv(entries, bundles, plan, options, render_failures, unread, not_shown, left_out)
     return survey.write_excel_csv(Path(output_dir) / report.MESSAGE_LIST_NAME, text)

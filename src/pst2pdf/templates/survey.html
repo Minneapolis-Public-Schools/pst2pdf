@@ -45,10 +45,11 @@
     {%- if top.count %} The {{ "largest attachment alone" if top.count == 1 else ((top.count ~ " largest attachments") if top.count < top.with_pages else ("all " ~ top.count ~ " attachments with pages")) }}
     would fill {{ top.top_pages | thousands }} ({{ top.top_share }}).{% endif %}
     {%- endif %}</p>
+  {%- include "_only.html" %}
   <table class="kv">
     <tr><th>Messages</th><td class="num">{{ budget.messages | thousands }}</td>
       <td>laid out on {{ budget.message_pages | thousands }} page{{ "" if budget.message_pages == 1 else "s" }}
-      {%- if duplicates_removed %} (the archive held {{ messages_found | thousands }}; {{ duplicates_removed | thousands }}
+      {%- if duplicates_removed %} (the archive held {{ messages_found | thousands }}{% if only %} of the chosen types{% endif %}; {{ duplicates_removed | thousands }}
       extra {{ "copy is" if duplicates_removed == 1 else "copies are" }} shown once){% endif %}</td></tr>
     <tr><th>Attachments</th><td class="num">{{ budget.attachment_slots | thousands }}</td>
       <td>attached in all, {{ budget.distinct_attachments | thousands }} different file{{ "" if budget.distinct_attachments == 1 else "s" }}</td></tr>

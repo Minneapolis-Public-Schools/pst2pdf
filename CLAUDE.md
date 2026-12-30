@@ -62,7 +62,7 @@ ending it. Override the entrypoint to run the test suite
 conversion. The Dockerfile’s `pst2pdf.image-revision` label (1: tini, 2: the
 CJK font, 3: the emoji font, 4: a font cache that stays valid, 5: stable
 readpst meeting .ics attachments, 6: `--triage`, 7: `--withheld-by` and the
-`DOC-` prefix, 8: `--search-report`, 9: libpff) is compared with the image’s, and the wrapper rebuilds any older
+`DOC-` prefix, 8: `--search-report`, 9: libpff, 10: `--only`) is compared with the image’s, and the wrapper rebuilds any older
 image. Bump it whenever an existing image must not be reused. The wrapper
 also labels every image it builds with `pst2pdf.source`, a fingerprint of
 `src/` (bytecode aside), the Dockerfile and `pyproject.toml`
@@ -365,6 +365,17 @@ and a row with a `sha256` omits exactly those bytes, never other files that
 share the name. Withholding a zip or an attached email withholds the files
 inside it, in that message only (`Outcome.slots`).
 
+`--only TYPES` limits a run to `email`, `teams`, `calendar`, `other`
+(**contenttypes.py**), split after parsing and before dedup. readpst writes
+meeting invitations as ordinary mail, so the type comes from the Outlook class
+in its log. `ReadpstLog.files` matches log to files by directory and number
+(every folder inside a folder takes a number too, even an empty one that gets
+no directory), all or nothing: one number off would give every later file its
+neighbor’s class. Without a match invitations count as email and START HERE
+says so. What was left out is counted on START HERE and the survey, listed in
+the message list as `Left out`, and never mentioned in a volume. Unreadable
+items are reported whatever their kind.
+
 `--search-report PATH` puts the Purview search on START HERE (both kinds)
 and the survey, in `_search.html`, and in the manifest (`searchreport.py`).
 Purview’s export report (`Reports-….zip`, or the folder Safari unzips it to)
@@ -484,6 +495,7 @@ pst2pdf/
 ├── SECURITY.md           # how to report a vulnerability, what counts
 ├── docs/                 # DESIGN, PREMARK-VERIFICATION, samples/, README.html and .pdf (generated)
 ├── scripts/readme_docs.py  # README.md to docs/README.html and docs/README.pdf
+├── scripts/teams_fields.py  # which fields could group Teams messages into chats: counts, never values
 ├── src/pst2pdf/
 │   ├── cli.py            # flags, build_volumes
 │   ├── model.py          # shared dataclasses and Options
@@ -500,6 +512,7 @@ pst2pdf/
 │   ├── messagelist.py    # the message list CSV
 │   ├── convert.py  report.py  wordlist.py  assemble.py  premark.py
 │   ├── survey.py         # page budget: START HERE’s largest attachments, --survey
+│   ├── contenttypes.py   # --only: email, teams, calendar, other
 │   ├── decisions.py      # --decisions: the reviewers’ per-attachment decisions (latest, omit)
 │   ├── searchreport.py   # --search-report: the Purview query from the export’s Summary CSV
 │   ├── spreadsheet.py    # workbooks: shows hidden content, no cut-off text, checks the pages against the cells

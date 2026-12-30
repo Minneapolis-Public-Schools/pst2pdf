@@ -3,7 +3,7 @@ FROM python:3.12-slim-bookworm
 # Bump when the system packages, entrypoint or code change in a way an
 # existing image must not miss: pst2pdf.sh rebuilds any image with a lower
 # revision.
-LABEL pst2pdf.image-revision="9"
+LABEL pst2pdf.image-revision="10"
 
 # pst-utils: readpst. Pango/Cairo/GDK-Pixbuf: WeasyPrint. LibreOffice (no GUI
 # variants): Office-format attachment conversion. Fonts: DejaVu for the

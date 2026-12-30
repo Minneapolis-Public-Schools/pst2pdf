@@ -1,0 +1,13 @@
+{#-
+  What --only left out, on START HERE (both kinds) and the attachment survey.
+  Never in a volume: it says how much was collected. Context: only (None, or
+  contenttypes.context()), message_list_name (only where that file is written).
+-#}
+{%- if only %}
+  <p class="found"><strong>This run was limited to {{ only.types }}.</strong>
+    {%- if only.left_out %} It left out {{ only.breakdown }}, extra copies included.
+    {%- if message_list_name %} The message list has a row for each, with a status that begins “Left out”.{% endif %}
+    {%- else %} The archive held nothing else that could be read.{% endif %}
+    {%- if only.invitations_unknown %} <strong>Meeting invitations could not be told from email in this archive, so
+    they are treated as email.</strong>{% endif %}</p>
+{%- endif %}

@@ -215,6 +215,8 @@ Layout:
     --survey            Count pages only, with no volumes (see below)
 
 Content:
+    --only TYPES              Include only these kinds of content, separated by commas:
+                              email, teams, calendar, other (see below)
     --no-dedup-messages       Keep every copy of a duplicated message or calendar item
     --no-dedup-attachments    Repeat identical attachments in full
     --no-convert-attachments  A page naming each attachment instead of converting it
@@ -370,7 +372,8 @@ messages from a copy of it. It counts what was found in the archive, not
 what reached the volumes, so a message that could not be read or shown has a
 row whose status begins <code>NOT IN THE VOLUMES</code>, and so does each contact. When
 a message is in the volumes but something attached to it is not, an extra row
-says <code>In the volumes, but incomplete</code> and names what is missing. A production
+says <code>In the volumes, but incomplete</code> and names what is missing. With <code>--only</code>
+it also lists what was left out. A production
 run writes it; <code>--triage</code> and <code>--survey</code> do not. With <code>--no-bates</code> it gives the
 volume and the page of that PDF, but no page numbers.</li>
 <li><strong>Tasks, sticky notes, journal entries, posts, Teams messages</strong> and other
@@ -534,6 +537,39 @@ with no query stops the run before extraction.</p>
 <p>The query often names people, so it appears only on pages that are kept
 back: START HERE, the survey and the manifest. It is never printed on a
 volume or in a PDF title.</p>
+<h2 id="only-some-kinds-of-content---only">Only some kinds of content (<code>--only</code>)</h2>
+<p><code>--only</code> limits a run to the kinds of content you name, separated by commas:</p>
+<pre tabindex="0"><code>./pst2pdf.sh --only teams archive.pst &quot;Request 2026-0001&quot;
+./pst2pdf.sh --only email,calendar archive.pst &quot;Request 2026-0001&quot;
+</code></pre>
+<ul>
+<li><strong><code>email</code></strong>: ordinary messages, with bounces and read receipts.</li>
+<li><strong><code>teams</code></strong>: Teams messages and Teams meeting records.</li>
+<li><strong><code>calendar</code></strong>: calendar items, and the invitations, replies and
+cancellations that arrive as mail.</li>
+<li><strong><code>other</code></strong>: tasks, notes, journal entries, posts and anything else that
+gets a page.</li>
+</ul>
+<p>Attachments follow the message that carried them. It works with <code>--survey</code> and
+<code>--triage</code> too.</p>
+<p>START HERE says what the run was limited to and counts what it left out, by
+kind. The message list has a row for each of those items, with a status that
+begins <code>Left out</code>. No volume mentions any of it, because it would tell a
+requester how much was collected. An item that could not be read is always
+reported, whatever its kind. A run that finds nothing of the chosen kinds
+stops and says what the archive does hold.</p>
+<p>Before you combine it with other options or runs:</p>
+<ul>
+<li>Two runs on one archive do not know about each other. Give the second a
+<code>--bates-start</code> after the last page of the first, and expect a file attached
+in both to appear in full in both.</li>
+<li><code>--decisions</code> looks only at the messages that are included. A row for a file
+that only other messages carried matches nothing, which stops the run, and
+<code>latest</code> keeps the latest copy among the included messages.</li>
+<li>An invitation looks like email once it is extracted, so the tool tells them
+apart by the type Outlook recorded. If it cannot match that record with the
+extracted files, it treats invitations as email, and START HERE says so.</li>
+</ul>
 <h2 id="long-attachments---appendix-over">Long attachments (<code>--appendix-over</code>)</h2>
 <p><code>--appendix-over N</code> moves every converted attachment longer than N pages out
 of the message volumes into <code>Attachments 01 of 02.pdf</code> volumes written after

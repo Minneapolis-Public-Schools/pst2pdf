@@ -1,2 +1,2 @@
-    {%- if counts.other_items %} {{ counts.other_items | thousands }} {{ "is a task, a note" if counts.other_items == 1 else "are tasks, notes" }}
+    {%- if counts.other_items %} {{ counts.other_items | thousands }} {{ "is a task, a note, a Teams message" if counts.other_items == 1 else "are tasks, notes, Teams messages" }}
     or another kind of Outlook item, shown like a message.{% endif %}

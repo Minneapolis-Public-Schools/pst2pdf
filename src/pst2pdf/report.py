@@ -28,7 +28,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from . import __version__, build, decisions, natives, render, searchreport, survey
+from . import __version__, build, contenttypes, decisions, natives, render, searchreport, survey
 from .model import AppendixItem, AttachmentEntry, MessageBundle, NativeFile, Options, PageRange, Plan, Volume
 
 START_HERE_NAME = "00 START HERE.pdf"
@@ -59,7 +59,7 @@ class RunStats:
     expected; unknown keys are ignored.
     """
 
-    messages_found: int = 0  # mail + calendar items parsed from the archive
+    messages_found: int = 0  # mail + calendar items parsed from the archive, of the types --only names
     messages: int = 0  # in the volumes, after dedup
     duplicates_removed: int = 0  # messages found in more than one folder and shown once
     calendar_items: int = 0  # in the volumes, after dedup
@@ -86,6 +86,8 @@ class RunStats:
     decisions_undecided: list[str] = field(default_factory=list)  # survey and triage: rows with a note and no decision
     archive_checked: bool = True  # False: recover.py could not compare what was extracted with the archive's own index
     other_items: int = 0  # in the volumes, after dedup: tasks, notes and other items recover.py read
+    left_out: dict[str, int] = field(default_factory=dict)  # --only: {type: items of it left out}, extra copies included
+    types_known: bool = True  # False: readpst's files could not be matched with their Outlook classes
     skipped_non_mail: int = 0
     rtf_fallbacks: int = 0
     render_fallbacks: int = 0  # messages shown unformatted or header-only because rendering failed
@@ -957,6 +959,7 @@ def build_start_here_html(options: Options, stats: Any, plan: Plan | None) -> st
         appendix_over=options.appendix_over,
         largest=survey.start_here_context(st.page_budget),
         search=searchreport.context(options.search_report),
+        only=contenttypes.context(options.only, st.left_out, st.types_known),
     )
 
 
@@ -993,6 +996,7 @@ def build_start_here_triage_html(options: Options, stats: Any, plan: Plan | None
         build_summary=build.summary(),
         order=options.order,
         search=searchreport.context(options.search_report),
+        only=contenttypes.context(options.only, st.left_out, st.types_known),
     )
 
 

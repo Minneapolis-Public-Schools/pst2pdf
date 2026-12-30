@@ -69,6 +69,11 @@ class MessageModel:
     # is ("Task", "Note") and what its page shows besides the usual header.
     item_type: str = ""
     details: list[tuple[str, str]] = field(default_factory=list)
+    # From recover.py, for every item it could match with its file: the Outlook
+    # class ("IPM.Schedule.Meeting.Request"), which is what tells a meeting
+    # invitation from mail, and the item's node ID in the archive.
+    message_class: str = ""
+    node_id: int = 0
 
 
 @dataclass
@@ -329,6 +334,7 @@ class Options:
     patterns: list[str] = field(default_factory=list)  # e.g. ["phone", "student-id"]
     student_id_regex: str | None = None
     overlay: dict[str, str] | None = None  # premark category -> overlay text (e.g. a statute citation)
+    only: list[str] = field(default_factory=list)  # --only: contenttypes.TYPES names to include; empty = everything
     survey: bool = False  # count pages and write the attachment survey instead of volumes
     triage: bool = False  # attachments as original files plus an index for the reviewers' decisions; nothing converted
     jobs: int | None = None

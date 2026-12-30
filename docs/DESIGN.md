@@ -342,11 +342,26 @@ Letter size, the same font as messages, `font-variant-ligatures: none`,
   `load_report(tree)` returns to `cli.parse_tree`. A row with `problem` is
   about an item that has its page but lacks something: `cli` counts those
   items in `messages_incomplete`, never in `messages_missing`.
+* `ReadpstLog.files(tree)` gives `{path: (node ID, Outlook class)}` for the
+  files readpst wrote, worked out from the directories the log says it made and
+  the order it wrote in. It is empty unless every file and every logged item
+  agree. `recover` keeps it in the report as `files`, and `cli.parse_tree` puts
+  it in `MessageModel.node_id` and `message_class`.
 * `pstfiles.Attachments(fh)` reads the attachments of an item of a class
   libpff does not know: `of(node ID)` gives handles, `read(handle)` the
   properties. Anything damaged raises one of `pstfiles.ERRORS`.
 * `MessageModel.item_type` and `details` come from these files only. They are
   shown in the page header and count in `organize.dedup_key`.
+
+### contenttypes.py
+
+* `--only`. `type_of(model)` is `email`, `teams`, `calendar` or `other`, from
+  `message_class`, `kind` and `item_type`. `cli._limit_to` splits the parsed
+  models before dedup and numbering, so nothing after it sees the others except
+  `messagelist.write(left_out=…)`. It raises `NothingSelected` (exit status 2)
+  when none are left.
+* `context()` feeds `_only.html` on START HERE and the survey. What was left
+  out never goes in a volume.
 
 ### messagelist.py
 
