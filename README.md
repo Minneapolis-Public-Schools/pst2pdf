@@ -161,8 +161,8 @@ input file. Options:
 
 Layout:
     --order MODE        thread (default), chrono, or folder
-    --teams-transcript  Show Teams messages as transcripts, one section for each chat
-                        and day, instead of a page each (see below)
+    --no-teams-transcript  Give each Teams message a page of its own instead of
+                        showing chats as transcripts (see below)
     --no-bates          Leave the pages unnumbered, with no page references in the
                         index, the exceptions table, or the notes
     --bates-prefix P    Page number prefix (default: DOC-)
@@ -384,7 +384,8 @@ output/
   run writes it; `--triage` and `--survey` do not. With `--no-bates` it gives the
   volume and the page of that PDF, but no page numbers.
 * **Tasks, sticky notes, journal entries, posts, Teams messages** and other
-  items that are not ordinary email get pages like a message. The page says
+  items that are not ordinary email get pages like a message, except that Teams
+  chats are shown as transcripts (see below). The page says
   what the item is and, for a task, shows its status, dates and owner. The
   extraction tool, readpst, skips these without saying so, along with mail in
   folders outside the mailbox’s own folder tree. So every run compares what
@@ -594,14 +595,14 @@ Before you combine it with other options or runs:
   apart by the type Outlook recorded. If it cannot match that record with the
   extracted files, it treats invitations as email, and START HERE says so.
 
-## Teams messages as transcripts (`--teams-transcript`)
+## Teams messages as transcripts
 
-Each Teams message normally gets a page of its own, so a chat of short replies
-becomes hundreds of nearly empty pages. `--teams-transcript` shows each chat as
-a transcript instead:
+With a page for each message, a chat of short replies would become hundreds of
+nearly empty pages. So Teams messages are shown as transcripts. For a run of
+nothing else:
 
 ```
-./pst2pdf.sh --only teams --teams-transcript archive.pst "Request 2026-0001"
+./pst2pdf.sh --only teams archive.pst "Request 2026-0001"
 ```
 
 * **One section for each chat and day**, starting on a new page. It opens with
@@ -621,15 +622,18 @@ messages. When they did not all receive every message, the section says so. The
 message list still has a row for each message, with its exact recipients and the
 pages it is on. Other messages are on those pages too.
 
-Before you use it:
+`--no-teams-transcript` gives each message a page of its own, which can be
+withheld by itself.
+
+What to know about transcripts:
 
 * To withhold one message, redact it on the page. Removing the page would
   remove its neighbors too.
 * Messages are grouped only by the chat ID stored in the archive, never by who
   took part. A Teams message without an ID, or without a date, keeps its own
   page, and START HERE counts those.
-* Days and times are in your computer’s time zone. Without this option, Teams
-  messages show the time as stored, in UTC.
+* Days and times are in your computer’s time zone. With
+  `--no-teams-transcript`, Teams messages show the time as stored, in UTC.
 * If one message cannot be laid out, only that message is shown as plain text.
   The run checks that every message is on a page, and reports any that is not.
 

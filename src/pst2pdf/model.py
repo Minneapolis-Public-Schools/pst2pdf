@@ -76,7 +76,7 @@ class MessageModel:
     message_class: str = ""
     node_id: int = 0
     chat_id: str = ""  # a Teams message: the chat it belongs to, as Teams names it; never shown
-    # A chat section (--teams-transcript, chats.py): its messages, in order, as
+    # A chat section (chats.py): its messages, in order, as
     # organize.Organized entries. The model then stands for all of them.
     parts: list = field(default_factory=list)
 
@@ -347,7 +347,7 @@ class Options:
     student_id_regex: str | None = None
     overlay: dict[str, str] | None = None  # premark category -> overlay text (e.g. a statute citation)
     only: list[str] = field(default_factory=list)  # --only: contenttypes.TYPES names to include; empty = everything
-    teams_transcript: bool = False  # Teams messages as one section per chat and day instead of a page each
+    teams_transcript: bool = True  # Teams messages as one section per chat and day; False: a page each
     survey: bool = False  # count pages and write the attachment survey instead of volumes
     triage: bool = False  # attachments as original files plus an index for the reviewers' decisions; nothing converted
     jobs: int | None = None

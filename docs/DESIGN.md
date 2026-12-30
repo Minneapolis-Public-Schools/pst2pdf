@@ -355,7 +355,7 @@ Letter size, the same font as messages, `font-variant-ligatures: none`,
 
 ### chats.py
 
-* `--teams-transcript`. `organize.organize` calls `sections(entries)` after
+* On unless `--no-teams-transcript`. `organize.organize` calls `sections(entries)` after
   dedup. Each chat and local day becomes one `Organized` entry whose model has
   `parts` (its messages, as entries) and all their attachments, each with
   `Attachment.part`. Everything keyed by `seq` works on a section unchanged.

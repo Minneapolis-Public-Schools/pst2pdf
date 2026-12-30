@@ -1,4 +1,4 @@
-{#- --teams-transcript, on START HERE (both kinds): how Teams messages are shown. Context: counts. -#}
+{#- On START HERE (both kinds): how Teams messages are shown, unless --no-teams-transcript. Context: counts. -#}
 {%- if counts.chat_sections %}
   <p class="found"><strong>Teams messages are shown as transcripts:</strong> {{ counts.chat_messages | thousands }}
     message{{ "" if counts.chat_messages == 1 else "s" }} in {{ counts.chat_sections | thousands }} section{{ "" if counts.chat_sections == 1 else "s" }},

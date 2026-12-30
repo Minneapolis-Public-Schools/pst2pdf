@@ -111,7 +111,7 @@ def _names(m: MessageModel) -> str:
 
 
 def _chat_rows(seq: int, entry, bundle: MessageBundle | None, plan: Plan, options: Options, header_only: dict) -> list[dict]:
-    """A row for each message of a chat section (--teams-transcript), with its
+    """A row for each message of a chat section (chats.py), with its
     own sender and recipients. They share the section's number. The pages are
     those of the transcript the message is on, which others are on too, and
     each attachment, numbered as in the section, gives its own."""
