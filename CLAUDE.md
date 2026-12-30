@@ -390,6 +390,12 @@ documents them. A plain text file is the query alone. The wrapper mounts
 only the Summary CSV of a folder. Test fixtures copy the layout with
 made-up values: never commit a real report.
 
+The index’s Type column and the last word of each bookmark come from
+`contenttypes.label`, the classifier `--only` uses. Bookmarks are not redacted,
+so a label is only ever a word from the code’s own lists, never the item’s text.
+An “Email” never matched with its item in the archive could be a meeting
+invitation, and the index’s legend then says so.
+
 The index is rendered inside a plan loop: plan, render cross-reference pages
 and the index, and re-plan if the index page count changed (Bates strings
 have fixed width, so it settles in a round or two).
@@ -404,7 +410,7 @@ opens with a one-page header sheet naming the file and the messages that
 carried it. v0.3 dropped cover sheets for inline attachments, but in the
 appendix the context of the message is gone, so the header stays. Bates
 numbering runs on from the last message page, bookmarks read “Item 14 ·
-message 0012 · date” (never the filename), and premark covers the appendix
+message 0012 · date · type” (never the filename), and premark covers the appendix
 volumes. With the option off, output is byte-identical to a run without it.
 The survey counts an appendix item’s pages once and each carrier as a
 pointer, and with the option on it drops the what-if table, since the

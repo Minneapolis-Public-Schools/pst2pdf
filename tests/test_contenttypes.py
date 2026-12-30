@@ -55,6 +55,25 @@ def test_the_type_of_an_item(fields, expected):
     assert contenttypes.type_of(_model(**fields)) == expected
 
 
+@pytest.mark.parametrize(("fields", "expected"), [
+    ({}, "Email"),
+    ({"message_class": "IPM.Schedule.Meeting.Canceled"}, "Invite"),
+    ({"message_class": "IPM.Schedule.Meeting.Request", "item_type": "Meeting message"}, "Invite"),
+    ({"kind": "calendar"}, "Calendar"),
+    ({"message_class": "IPM.AppointmentSnapshot.SkypeTeams.Meeting", "item_type": "Outlook item"}, "Teams"),
+    ({"message_class": "IPM.Task", "item_type": "Task"}, "Task"),
+    ({"message_class": "IPM.Activity", "item_type": "Journal entry"}, "Journal"),
+    ({"message_class": "IPM.Jane.Doe", "item_type": "Outlook item"}, "Other"),  # never the class itself
+])
+def test_the_word_for_an_item(fields, expected):
+    assert contenttypes.label(_model(**fields)) == expected
+
+
+def test_only_mail_never_matched_may_be_an_invitation():
+    assert contenttypes.may_hide_invitations([_model()])
+    assert not contenttypes.may_hide_invitations([_model(node_id=5), _model(kind="calendar")])
+
+
 # -- which file is which item ------------------------------------------------------
 
 

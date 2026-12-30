@@ -1,5 +1,6 @@
-"""``--only``: a run limited to some kinds of content (Teams messages, email,
-calendar items, everything else).
+"""What kind of content an item is (Teams message, email, calendar item,
+something else): ``--only``, which limits a run to some kinds, and the word
+for each item in the index and the bookmarks.
 
 What an item is comes from its Outlook message class, which recover.py reads
 from readpst's log for the files readpst wrote and from the archive for the
@@ -58,6 +59,28 @@ def type_of(model: MessageModel) -> str:
         return "calendar"
     # The rest of what readpst writes is mail: signed messages, bounces, receipts.
     return "other" if model.item_type else "email"
+
+
+#: item types whose name is too long, or says too little, for the index
+_SHORT = {"Journal entry": "Journal", "Sharing message": "Sharing", "Outlook item": "Other"}
+
+
+def label(model: MessageModel) -> str:
+    """The word for an item in the index and the bookmarks. Bookmarks are not
+    redacted, so it only ever comes from the fixed lists here and in
+    recover.py, never from the item's own text."""
+    kind = type_of(model)
+    if kind == "calendar":
+        return "Invite" if is_meeting_message(model.message_class) else "Calendar"
+    if kind == "other":
+        return _SHORT.get(model.item_type, model.item_type)
+    return {"email": "Email", "teams": "Teams"}[kind]
+
+
+def may_hide_invitations(models: Iterable[MessageModel]) -> bool:
+    """Whether something labeled "Email" could be a meeting invitation: its
+    file was never matched with an item of the archive, so its class is not known."""
+    return any(not m.node_id and type_of(m) == "email" for m in models)
 
 
 def split(models: Iterable[MessageModel], only: list[str]) -> tuple[list[MessageModel], list[MessageModel]]:

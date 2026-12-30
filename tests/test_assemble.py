@@ -229,9 +229,9 @@ def test_volume_filename_widens_past_99():
     assert assemble.volume_filename(7, 120) == "Volume 007 of 120.pdf"
 
 
-def test_outline_title_has_seq_and_date_only(pdfs):
-    assert assemble.outline_title(bundle(17, pdfs["one"], 1)) == "0017 · 2024-03-15 09:12"
-    assert assemble.outline_title(bundle(3, pdfs["one"], 1, date=None)) == "0003 · undated"
+def test_outline_title_has_seq_date_and_type_only(pdfs):
+    assert assemble.outline_title(bundle(17, pdfs["one"], 1)) == "0017 · 2024-03-15 09:12 · Email"
+    assert assemble.outline_title(bundle(3, pdfs["one"], 1, date=None)) == "0003 · undated · Email"
 
 
 # --------------------------------------------------------------------------- #
@@ -305,16 +305,16 @@ def test_write_volumes_end_to_end(tmp_path):
             assert key not in meta
         assert "/ID" not in reader.trailer
 
-    # Outline nesting and titles: seq + date only, attachments as children.
+    # Outline nesting and titles: seq, date and type only, attachments as children.
     v1 = PdfReader(str(volumes[0].path))
     assert outline_titles(v1.outline) == [
         "Volume 01 of 02",
-        ["Index", "0001 · 2024-03-15 09:12", ["Attachment 1", "Attachment 2", "Attachment 3"]],
+        ["Index", "0001 · 2024-03-15 09:12 · Email", ["Attachment 1", "Attachment 2", "Attachment 3"]],
     ]
     v2 = PdfReader(str(volumes[1].path))
     assert outline_titles(v2.outline) == [
         "Volume 02 of 02",
-        ["0002 · 2024-04-01 17:05", ["Attachment 1"]],
+        ["0002 · 2024-04-01 17:05 · Email", ["Attachment 1"]],
     ]
     # Destinations land on the right pages (0-based within the volume).
     root, children = v1.outline
@@ -519,7 +519,7 @@ def test_write_volumes_no_front_matter(tmp_path):
     (volume,) = write_volumes(p, [bundle(1, m, 1)], None, opts, tmp_path / "out")
     reader = PdfReader(str(volume.path))
     assert reader.page_labels == ["X-0041"]
-    assert outline_titles(reader.outline) == ["Volume 01 of 01", ["0001 · 2024-03-15 09:12"]]
+    assert outline_titles(reader.outline) == ["Volume 01 of 01", ["0001 · 2024-03-15 09:12 · Email"]]
 
 
 def test_write_volumes_page_count_mismatch_raises(tmp_path):
@@ -754,8 +754,8 @@ def test_write_appendix_end_to_end(appendix_world, tmp_path):
     for key in ("/Author", "/Subject", "/Keywords", "/CreationDate", "/ModDate", "/Creator"):
         assert key not in a1.metadata
     # Outline: item number and the first carrying message (seq, date), never the filename.
-    assert outline_titles(a1.outline) == ["Attachments 01 of 02", ["Item 1 · message 0001 · 2024-03-15 09:12"]]
-    assert outline_titles(a2.outline) == ["Attachments 02 of 02", ["Item 2 · message 0002 · 2024-04-01 17:05"]]
+    assert outline_titles(a1.outline) == ["Attachments 01 of 02", ["Item 1 · message 0001 · 2024-03-15 09:12 · Email"]]
+    assert outline_titles(a2.outline) == ["Attachments 02 of 02", ["Item 2 · message 0002 · 2024-04-01 17:05 · Email"]]
     assert a1.get_destination_page_number(a1.outline[1][0]) == 0
     for reader in (a1, a2):
         titles = str(outline_titles(reader.outline))

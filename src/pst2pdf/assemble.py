@@ -47,7 +47,7 @@ from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfgen import canvas as rl_canvas
 
-from . import __version__
+from . import __version__, contenttypes
 from .convert import SANITIZE_EXCLUDED_KEYS
 from .model import AppendixItem, AttachmentEntry, MessageBundle, Options, PageRange, Plan, Volume
 
@@ -494,10 +494,11 @@ def _set_page_labels(writer: PdfWriter, labels: list[str]) -> None:
 
 
 def outline_title(bundle: MessageBundle) -> str:
-    """Seq and date only. Never the subject or a name: outlines are not redacted."""
+    """Seq, date and type ("Email", "Teams"). Never the subject or a name:
+    outlines are not redacted."""
     date = bundle.model.date
     when = f"{date:%Y-%m-%d %H:%M}" if date is not None else "undated"
-    return f"{bundle.seq:04d} · {when}"
+    return f"{bundle.seq:04d} · {when} · {contenttypes.label(bundle.model)}"
 
 
 def _append_pdf(writer: PdfWriter, path: Path, what: str) -> int:
@@ -664,7 +665,7 @@ def write_volumes(
 
 
 def appendix_outline_title(item: AppendixItem, bundles_by_seq: dict[int, MessageBundle]) -> str:
-    """'Item 14 · message 0012 · 2024-03-15 09:12': the item number and the
+    """'Item 14 · message 0012 · 2024-03-15 09:12 · Email': the item number and the
     first message that carried it. Never the filename: outlines are not redacted."""
     title = f"Item {item.number}"
     if item.carriers:
